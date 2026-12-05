@@ -1,6 +1,7 @@
 // Wire layout follows the original client ItemStore (chunk-LTSCT4IL).
 const MAX_PAGES = 10;
 const originalMall = require('../../../resolved-data/original-mall.json');
+const skillDefinitions = require('../../data/skills.json');
 const gear = [
   {id:900101,name:'Kiếm Tân Thủ (local)',position:1,attack:20,icon:3138,buyPrice:1000},
   {id:900102,name:'Áo Tân Thủ (local)',position:3,defence:12,icon:3312,buyPrice:800},
@@ -100,7 +101,7 @@ function writeInstanceTail(w,it){
   const gems=Array.isArray(it.gems)?it.gems:[];w.u8(gems.length);for(const g of gems)w.i32(g.id||0).u8((g.type||0)&0xff).i32(g.val||0);
   w.u8((it.cvType||0)&0x3f).u8(it.cvVal||0).u8(it.ascend||0);
 }
-module.exports = function inventory({ send, save, stats, mana, self, sheet, useBuff, useMount, transfer, resources, look, publisherShops }) {
+module.exports = function inventory({ send, save, stats, mana, self, sheet, useBuff, useMount, transfer, resources, look, publisherShops, onSkills = () => {} }) {
   const valid = (r, slot) => Number.isInteger(slot) && slot >= 100 && slot < 100 + r.inventory.pages * 30;
   // Ids the local catalog once used and later had to give back to the originals. Each bump remaps
   // what a saved character is carrying, or the item silently becomes whatever now owns that id.
@@ -391,6 +392,32 @@ module.exports = function inventory({ send, save, stats, mana, self, sheet, useB
       if(useMount?.(ws,item)){inv.slots=inv.slots.filter(it=>it.count>0);snapshot(ws);return true;}
       if(useBuff?.(ws,item,d,description(item.id),count,notice)){
         inv.slots=inv.slots.filter(it=>it.count>0);snapshot(ws);return true;
+      }
+      const skill = skillDefinitions.find((s) => s.book === item.id);
+      if (skill) {
+        if (!ws.ready || !ws.entity || count !== 1) return true;
+        if ((r.level || 0) < (skill.needLevel || 0)) {
+          notice('Cần đạt cấp ' + skill.needLevel + ' mới học được ' + skill.name + '.');
+          return true;
+        }
+        if (skill.party && skill.party !== r.party) {
+          notice('Môn phái không phù hợp với bí kíp này.');
+          return true;
+        }
+        if (r.known?.[skill.id]) {
+          notice('Đã học kỹ năng này rồi.');
+          return true;
+        }
+        r.known ||= {};
+        r.known[skill.id] = { level: 1, slot: 0 };
+        item.count--;
+        inv.slots = inv.slots.filter((it) => it.count > 0);
+        save();
+        snapshot(ws);
+        self(ws);
+        sheet(ws);
+        onSkills(ws);
+        return true;
       }
       if([1013,9249,1018,1019].includes(item.id)) {
         if(!ws.ready || !ws.entity || count!==1)return true;

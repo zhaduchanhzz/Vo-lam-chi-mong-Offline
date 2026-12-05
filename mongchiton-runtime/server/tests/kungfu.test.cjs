@@ -361,6 +361,19 @@ function game(role) {
   return { g, ws, packets, dummy: world.instance(20001).entities.get(500001) };
 }
 
+test("skill-book use learns Thiên Hoan Chưởng and consumes the book", () => {
+  const s = game({ level: 70, inventory: { pages: 1, slots: [{ slot: 100, id: 53023, count: 1 }] } });
+  try {
+    const use = Buffer.alloc(10);
+    use.writeInt32BE(53023, 0);
+    use.writeInt16BE(100, 4);
+    use.writeInt32BE(1, 6);
+    assert.equal(s.g.handle(s.ws, 260, use), true);
+    assert.deepEqual(s.ws.role.known[53023], { level: 1, slot: 0 });
+    assert.equal(s.ws.role.inventory.slots.some((it) => it.id === 53023), false);
+    assert.ok(s.packets.some((p) => p.id === 211), "skill state is refreshed");
+  } finally { s.g.effects.close(); }
+});
 test("all three tabs show in the character sheet (S380) and the panel packets go through gameplay", () => {
   const s = game({});
   try {

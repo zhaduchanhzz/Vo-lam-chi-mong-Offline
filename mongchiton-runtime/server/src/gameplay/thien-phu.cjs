@@ -99,17 +99,19 @@ module.exports = function createThienPhu({ send, save = () => {} }) {
 
   function refresh(ws) {
     const t = init(ws.role);
+    if (t.free.moi <= 0) return;
     const order = rules.heOrder, i = order.indexOf(t.curHe);
     t.curHe = order[(i + 1) % order.length];
-    if (t.free.moi > 0) t.free.moi -= 1;
+    t.free.moi -= 1;
     save(); info(ws);
   }
   function guess(ws) {
     const t = init(ws.role);
+    if (t.pending || t.free.doan <= 0) return;
     const result = Math.floor(Math.random() * rules.fortune.segments);
     const perm = Math.random() * 10000 < rules.fortune.permChance;
     t.pending = talentId(t.curHe, result + 1, perm);
-    if (t.free.doan > 0) t.free.doan -= 1;
+    t.free.doan -= 1;
     save();
     send(ws, S_GUESS, (w) => w.u8(result).i32(0));
   }
@@ -127,16 +129,20 @@ module.exports = function createThienPhu({ send, save = () => {} }) {
     if (slot >= 0 && slot < t.inlay.length) { t.inlay.splice(slot, 1); save(); }
     inlayState(ws);
   }
-  function wake(ws, slot) {
+  function wake(ws, slot, flag) {
     const t = init(ws.role);
-    if (slot >= 0 && slot < t.inlay.length) { const o = t.inlay[slot]; o.state = o.state ? 0 : 1; save(); }
+    if (slot >= 0 && slot < t.inlay.length) {
+      const o = t.inlay[slot];
+      const next = flag ? 1 : 0;
+      if (o.state !== next) { o.state = next; save(); }
+    }
     inlayState(ws);
   }
-  function inlay(ws, id, slot) {
+  function inlay(ws, id, slot, flag) {
     const t = init(ws.role), info2 = talentInfo(id);
     // Inlay a talent the role owns into the given slot.
     if (info2 && t.talents.some((v) => v.id === id)) {
-      const entry = { he: info2.he, id, state: 1, gia: 0, han: 0, dong: 0, khi: 0, tang: 0 };
+      const entry = { he: info2.he, id, state: flag ? 1 : 0, gia: 0, han: 0, dong: 0, khi: 0, tang: 0 };
       if (slot >= 0 && slot < t.inlay.length) t.inlay[slot] = entry;
       else t.inlay.push(entry);
       save();
@@ -158,7 +164,7 @@ module.exports = function createThienPhu({ send, save = () => {} }) {
       const he = infos[0] && infos[0].he;
       const allSame = infos.every((x) => x && x.he === he);
       const owned = ids.every((id) => t.talents.some((v) => v.id === id));
-      if (allSame && owned) {
+      if (allSame && owned && ids.length === rules.fuse.need && new Set(ids).size === ids.length) {
         for (const id of ids.slice(0, rules.fuse.need)) {
           const idx = t.talents.findIndex((v) => v.id === id);
           if (idx >= 0) t.talents.splice(idx, 1);
@@ -181,11 +187,12 @@ module.exports = function createThienPhu({ send, save = () => {} }) {
       case C_GUESS: if (b.length !== 0) throw Error('tp guess length'); if (ws.ready) guess(ws); return true;
       case C_CLAIM: if (b.length !== 0) throw Error('tp claim length'); if (ws.ready) claim(ws); return true;
       case C_FORGET: if (b.length !== 1) throw Error('tp forget length'); if (ws.ready) forget(ws, b[0]); return true;
-      case C_WAKE: if (b.length !== 2) throw Error('tp wake length'); if (ws.ready) wake(ws, b[0]); return true;
+      case C_WAKE: if (b.length !== 2) throw Error('tp wake length'); if (ws.ready) wake(ws, b[0], b[1]); return true;
       case C_INLAY:
         if (!b.length) throw Error('tp inlay length');
-        if (b[0] === 0) { if (b.length !== 8) throw Error('tp inlay length'); if (ws.ready) inlay(ws, b.readInt32BE(1), b.readInt16BE(5)); }
-        else { if (b.length !== 3) throw Error('tp inlay length'); if (ws.ready) moveInlay(ws, b[1], b[2]); }
+        if (b[0] === 0) { if (b.length !== 8) throw Error('tp inlay length'); if (ws.ready) inlay(ws, b.readInt32BE(1), b.readInt16BE(5), b[7]); }
+        else if (b[0] === 1) { if (b.length !== 3) throw Error('tp inlay length'); if (ws.ready) moveInlay(ws, b[1], b[2]); }
+        else throw Error('tp inlay op');
         return true;
       case C_FUSE: {
         if (!b.length) throw Error('tp fuse length');

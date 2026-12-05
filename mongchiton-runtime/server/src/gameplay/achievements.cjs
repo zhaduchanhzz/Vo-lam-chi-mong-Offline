@@ -246,7 +246,7 @@ module.exports = ({ send, roles, clients, save, grant, notice, catalog: injected
     const now = Date.now();
     if (ws._achStamp) {
       const delta = (now - ws._achStamp) / 1000;
-      if (delta > 0 && delta < 60) s.onlineSeconds += delta;   // cap guards against clock jumps/long gaps
+      if (delta > 0 && delta < 60) { s.onlineSeconds += delta; save(); }   // cap guards against clock jumps/long gaps
     }
     ws._achStamp = now;
     if (now >= (ws._achNext || 0)) { ws._achNext = now + 5000; evaluate(ws); }

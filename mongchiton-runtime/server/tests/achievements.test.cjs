@@ -58,7 +58,7 @@ function make(overrides = {}) {
     send,
     roles: () => roster,
     clients: new Set(),
-    save: () => {},
+    save: overrides.save || (() => {}),
     grant: overrides.grant || ((r, id, n) => { grants.push({ id, n }); return true; }),
     notice: (ws, t) => notices.push(t),
     catalog: overrides.catalog || FIXTURE,
@@ -142,6 +142,32 @@ test('inert PvP/war rows never complete even with extreme counters', () => {
   assert.ok(!ws.role.achievements.completed.includes(41));
 });
 
+test('online-time ticks persist before an achievement completes and survive reconnect', () => {
+  const originalNow = Date.now;
+  let saves = 0;
+  let persisted;
+  Date.now = () => 1000;
+  try {
+    const { ach } = make({
+      catalog: [{ id: 100, kind: 0, childKind: 1, count: 999, point: 1, name: 'Online lâu' }],
+      save: () => { saves++; persisted = structuredClone(ws.role); },
+    });
+    const ws = { role: { id: 100, name: 'Online', ready: true }, ready: true };
+    ach.login(ws);
+    Date.now = () => 7000;
+    ach.tick(ws);
+
+    assert.equal(ws.role.achievements.onlineSeconds, 6);
+    assert.equal(saves, 1, 'a tick with accumulated online time marks state for persistence');
+    assert.equal(persisted.achievements.onlineSeconds, 6, 'saved state contains the accumulated time');
+
+    const reconnected = { role: structuredClone(persisted), ready: true };
+    ach.login(reconnected);
+    assert.equal(reconnected.role.achievements.onlineSeconds, 6, 'reconnect restores persisted online time');
+  } finally {
+    Date.now = originalNow;
+  }
+});
 test('a newly completed achievement pushes S582 once (non-silent tick)', () => {
   const { ach, sent, notices } = make();
   const ws = { role: { id: 5, name: 'X', level: 1, copper: 0, mounts: { list: [] }, inventory: { slots: [] },

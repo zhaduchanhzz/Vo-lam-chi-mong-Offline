@@ -651,7 +651,8 @@ module.exports = function createWeapon({
   }
 
   // --- combat hooks -------------------------------------------------------------
-  const observers = (ws) => (ws.entity && world ? world.observers(ws.entity) : []);
+  const observers = (ws) =>
+    ws.entity && world ? world.observers(ws.entity).filter((peer) => peer !== ws) : [];
   // Local damage formula. The captured table only carries props.hiddenTriggerCount (1000, the
   // trigger chance per ten-thousand), props.hiddenAttack (8888, the reference attack the coef
   // column is calibrated against) and the per-row coef/attackTargets/attackDis. The curve below

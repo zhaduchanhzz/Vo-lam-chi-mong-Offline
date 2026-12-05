@@ -5,7 +5,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Writer } = require('../src/network/codec.cjs');
 const makeVanBao = require('../src/gameplay/van-bao.cjs');
+const inventory = require('../src/gameplay/inventory.cjs');
 const rules = require('../data/van-bao.json');
+const tokenId = inventory.itemDefinitions.find((item) => item.name === 'Tân Giám Bảo Lệnh')?.id;
 
 function setup() {
   const sent = [];
@@ -15,6 +17,11 @@ function setup() {
   return { vb, ws, sent, last: (id) => sent.filter(p => p.id === id).at(-1) };
 }
 function give(ws, id, count) { ws.role.inventory.slots.push({ slot: 100 + ws.role.inventory.slots.length, id, count }); }
+
+test('configured Giám Bảo token matches the authoritative item catalog', () => {
+  assert.equal(tokenId, rules.token,
+    `van-bao token ${rules.token} must match Tân Giám Bảo Lệnh in inventory catalog`);
+});
 // S 0xbff Info (reader Vtt)
 function parseInfo(b) {
   let o = 0; const left = b.readInt32BE(o); o += 4; const price = b.readInt32BE(o); o += 4; const token = b.readInt32BE(o); o += 4;
@@ -42,7 +49,7 @@ test('login is dormant with no open round', () => {
 
 test('info (op1) round-trips the reward groups, price, token count and left=-1', () => {
   const s = setup();
-  give(s.ws, rules.token, 7);
+  give(s.ws, tokenId, 7);
   s.vb.handle(s.ws, 0xbfe, Buffer.from([1]));
   const info = parseInfo(s.last(0xbff).body);
   assert.equal(info.left, -1, 'no round open yet');
@@ -54,7 +61,7 @@ test('info (op1) round-trips the reward groups, price, token count and left=-1',
 
 test('submit (op2) spends Giám Bảo Lệnh, opens a round and records the pick', () => {
   const s = setup();
-  give(s.ws, rules.token, 10);
+  give(s.ws, tokenId, 10);
   // pick: group 0, cell 0, 3 lệnh
   const body = Buffer.alloc(2 + 6); body[0] = 2; body[1] = 1; body[2] = 0; body[3] = 0; body.writeInt32BE(3, 4);
   s.vb.handle(s.ws, 0xbfe, body);
@@ -77,7 +84,7 @@ test('submit without enough lệnh is refused (ack=0)', () => {
 
 test('when the round timer expires the server reveals a gem and resolves picks', () => {
   const s = setup();
-  give(s.ws, rules.token, 10);
+  give(s.ws, tokenId, 10);
   const body = Buffer.alloc(2 + 6); body[0] = 2; body[1] = 1; body[2] = 0; body[3] = 0; body.writeInt32BE(2, 4);
   s.vb.handle(s.ws, 0xbfe, body);
   // fast-forward past the round
@@ -90,7 +97,7 @@ test('when the round timer expires the server reveals a gem and resolves picks',
 
 test('a winning pick locks a TPoint reward (price * lệnh * mult)', () => {
   const s = setup();
-  give(s.ws, rules.token, 10);
+  give(s.ws, tokenId, 10);
   // bet on group 1 cell 0 (single gem, mult from rules)
   const gem = rules.groups[1].cells[0].gems[0];
   const body = Buffer.alloc(2 + 6); body[0] = 2; body[1] = 1; body[2] = 1; body[3] = 0; body.writeInt32BE(1, 4);

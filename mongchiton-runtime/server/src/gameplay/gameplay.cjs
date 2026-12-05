@@ -147,6 +147,7 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
     look: ws => { const look = w => { w.u32(ws.role.id); require('./appearance.cjs').write(w, ws.role); }; if (ws.entity) for (const peer of world.observers(ws.entity)) send(peer, 116, look); else send(ws, 116, look); },
     // Publisher-authoritative per-scene shop lists when the optional layer is present (docs/PUBLISHER-DATA.md).
     publisherShops: require("../data/publisher.cjs").shops,
+    onSkills: ws => state(ws),
   });
   const meridian = require("./meridian.cjs")({
     send,

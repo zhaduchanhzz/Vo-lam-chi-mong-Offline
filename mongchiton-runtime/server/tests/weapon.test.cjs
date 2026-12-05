@@ -21,6 +21,8 @@ function setup(options = {}) {
     inventory: { pages: 1, slots: (options.bag || []).map((it, i) => ({ slot: 100 + i, ...it })) },
   };
   const ws = { ready: true, role };
+  const peers = options.peers || [];
+  const world = { observers: () => [ws, ...peers] };
   const granted = [];
   const weapon = create({
     send: (target, id, fn) => {
@@ -38,6 +40,7 @@ function setup(options = {}) {
     },
     random: () => (rolls.length ? rolls.shift() : 0.999999),
     now: () => nowValue,
+    world,
   });
   return {
     weapon,
@@ -413,6 +416,18 @@ test('the hidden weapon proc uses the captured trigger chance, cooldown and targ
   env.tick();
   env.setRolls([0]);
   assert.ok(env.weapon.fire(env.ws, 1000, [11]));
+});
+
+
+test('hidden fire broadcasts S792 once per visible client', () => {
+  const peer = { ready: true, role: { id: 8, level: 80 } };
+  const env = setup({ peers: [peer] });
+  env.ws.entity = { id: env.role.id };
+  env.weapon.grant(env.role, 'hidden', 21);
+  env.role.weapon.hidden.use = true;
+  env.setRolls([0]);
+  env.weapon.fire(env.ws, 1000, [11]);
+  assert.equal(env.packets.filter((p) => p.id === 792).length, 2);
 });
 
 test('malformed bodies throw so the socket is closed, and unknown ids are passed on', () => {

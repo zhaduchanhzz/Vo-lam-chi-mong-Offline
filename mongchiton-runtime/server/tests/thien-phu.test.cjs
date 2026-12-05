@@ -122,3 +122,53 @@ test('persistence round-trips through re-init', () => {
   const t = mk.init(copy);
   assert.equal(t.talents.length, 1); assert.equal(t.talents[0].hot, true);
 });
+
+test('guess cannot overwrite an unclaimed result or spend beyond free draws', () => {
+  const s = setup();
+  s.tp.handle(s.ws, 0xe38f, Buffer.alloc(0));
+  const pending = s.ws.role.thienphu.pending;
+  assert.equal(s.ws.role.thienphu.free.doan, 0);
+  const guesses = s.sent.filter(p => p.id === 0xe390).length;
+  s.tp.handle(s.ws, 0xe38f, Buffer.alloc(0));
+  assert.equal(s.sent.filter(p => p.id === 0xe390).length, guesses);
+  assert.equal(s.ws.role.thienphu.pending, pending);
+});
+
+test('refresh cannot cycle beyond the free refresh allowance', () => {
+  const s = setup();
+  const before = s.tp.init(s.ws.role).curHe;
+  s.tp.handle(s.ws, 0xe38d, Buffer.alloc(0));
+  const after = s.tp.init(s.ws.role).curHe;
+  assert.notEqual(after, before);
+  assert.equal(s.tp.init(s.ws.role).free.moi, 0);
+  s.tp.handle(s.ws, 0xe38d, Buffer.alloc(0));
+  assert.equal(s.tp.init(s.ws.role).curHe, after);
+});
+
+test('wake and inlay honor the requested state flag instead of toggling it', () => {
+  const s = setup();
+  const t = s.tp.init(s.ws.role);
+  const id = s.tp.talentId(1, 1, true);
+  t.talents.push({ id, hot: false });
+  const body = Buffer.alloc(8);
+  body[0] = 0; body.writeInt32BE(id, 1); body.writeInt16BE(0, 5); body[7] = 0;
+  s.tp.handle(s.ws, 0xe3c3, body);
+  assert.equal(t.inlay[0].state, 0);
+  s.tp.handle(s.ws, 0xe3c1, Buffer.from([0, 1]));
+  assert.equal(t.inlay[0].state, 1);
+  s.tp.handle(s.ws, 0xe3c1, Buffer.from([0, 1]));
+  assert.equal(t.inlay[0].state, 1);
+});
+
+test('inlay rejects unknown operations and fuse rejects duplicate selections', () => {
+  const s = setup();
+  assert.throws(() => s.tp.handle(s.ws, 0xe3c3, Buffer.from([2, 0, 0])), /inlay/);
+  const id = s.tp.talentId(1, 1, true);
+  const t = s.tp.init(s.ws.role);
+  t.talents.push({ id, hot: false }, { id: s.tp.talentId(1, 2, true), hot: false });
+  const body = Buffer.alloc(13); body[0] = 3;
+  for (let i = 0; i < 3; i++) body.writeInt32BE(id, 1 + i * 4);
+  s.tp.handle(s.ws, 0xe3d5, body);
+  assert.equal(s.last(0xe3d8).body[0], 0);
+  assert.equal(t.talents.filter(v => v.id === id).length, 1);
+});
