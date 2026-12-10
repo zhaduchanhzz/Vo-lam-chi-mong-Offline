@@ -20,11 +20,11 @@ const defsById = new Map(defsList.map((d) => [d.id, d]));
 const C_INFO = 700;       // u8 op · i16 slot · i32 extra
 const C_STRENGTHEN = 701; // i16 slot · i32 material · u8 extra(lucky count)
 const C_REROLL = 703;     // i16 slot · i32 material · u8 extra
-const C_INNATE = 704;     // i16 slot · i32 material · u8 extra
+const C_INNATE = 704;     // i16 slot · i32 itemId (main.js innate(): 6 B, no extra byte)
 const C_AGREE = 708;      // u8 op · i16 slot · u8 yes
-const C_GEM_INLAY = 710;  // i16 slot · i32 gemId · u8 socket
+const C_GEM_INLAY = 710;  // i16 slot · i32 equipId · i16 gem bag slot · i32 gem item id (gemInlay(): 12 B)
 const C_GEM_REMOVE = 711; // i16 slot · i32 equipId · u8 socket
-const C_ASCEND = 717;     // i16 slot · i32 material · u8 extra
+const C_ASCEND = 717;     // i32 itemId · i16 slot · i32 material (main.js ascend(): 10 B, slot second)
 const S_INFO = 720;       // u8 op · i16 slot · i32 itemId · i32 rate · i32 cost · i32 material · i32 count · i32 reward · i32 extra
 const S_RESULT = 722;     // u8 op · u8 ok · i16 slot
 const S_CONFIRM = 723;    // u8 op · i16 slot · old · fresh (each: u8 n · n×(u8 type, i32 val, i32 max))
@@ -36,9 +36,12 @@ const OP_INNATE = cfg.innate.op;           // 15
 const OP_ASCEND = cfg.ascend.op;           // 17
 const OP_GEM_INLAY = 11;                   // chunk-XO7GRDPU r.GemInlay
 
+// Body sizes from the client writers (main.js store: start() i16,i32,u8 = 7; innate() i16,i32 = 6;
+// gemInlay() i16,i32,i16,i32 = 12; gemRemove() i16,i32,u8 = 7; ascend() i32,i16,i32 = 10), checked in
+// both the readable and the obfuscated build 7c1bebf98598 main.js.
 const SIZES = {
-  [C_STRENGTHEN]: 7, [C_REROLL]: 7, [C_INNATE]: 7,
-  [C_GEM_INLAY]: 7, [C_GEM_REMOVE]: 7, [C_ASCEND]: 7,
+  [C_STRENGTHEN]: 7, [C_REROLL]: 7, [C_INNATE]: 6,
+  [C_GEM_INLAY]: 12, [C_GEM_REMOVE]: 7, [C_ASCEND]: 10,
   // C_INFO (700) and C_AGREE (708) are already registered by the Đồ Đằng block in codec.cjs.
 };
 
@@ -277,7 +280,7 @@ module.exports = function createEquipUpgrade({
   }
 
   // ---- Khảm ngọc (gem inlay / remove) ----------------------------------------------------------
-  function gemInlay(ws, slot, gemId, socket) {
+  function gemInlay(ws, slot, gemId, gemSlot) {
     const r = ws.role, it = itemAt(r, slot);
     if (!it || !wearable(it)) { notice(ws, "Hãy bỏ trang bị vào ô."); result(ws, OP_GEM_INLAY, 0, slot); return; }
     const info = cfg.gems.catalog[gemId];
@@ -285,7 +288,8 @@ module.exports = function createEquipUpgrade({
     it.gems ||= [];
     if (it.gems.length >= cfg.gems.maxSockets) { notice(ws, `Trang bị đã khảm đủ ${cfg.gems.maxSockets} ô.`); result(ws, OP_GEM_INLAY, 0, slot); return; }
     if (!spend(r, gemId, 1)) { notice(ws, "Không có đá quý này trong túi."); result(ws, OP_GEM_INLAY, 0, slot); return; }
-    void socket; // the gem fills the next free socket (LOCAL); the client re-reads the record
+    void gemSlot; // the bag slot the gem was dragged from; spend() takes from any stack of that gem.
+    // The gem fills the next free socket (LOCAL); the client re-reads the record.
     it.gems.push({ id: gemId, type: info.type, val: info.val });
     save();
     refresh(ws);
@@ -320,15 +324,15 @@ module.exports = function createEquipUpgrade({
       return true;
     }
     if (![C_STRENGTHEN, C_REROLL, C_INNATE, C_ASCEND, C_GEM_INLAY, C_GEM_REMOVE].includes(id)) return false;
-    if (b.length !== 7) throw Error("equip packet length");
+    if (b.length !== SIZES[id]) throw Error("equip packet length");
     if (!ws.ready) return true;
-    const slot = b.readInt16BE(0), extra4 = b.readInt32BE(2), extra1 = b[6];
-    if (id === C_STRENGTHEN) levelled(ws, slot, OP_STRENGTHEN, cfg.strengthen, extra1);
+    if (id === C_ASCEND) { levelled(ws, b.readInt16BE(4), OP_ASCEND, cfg.ascend, 0); return true; }
+    const slot = b.readInt16BE(0);
+    if (id === C_STRENGTHEN) levelled(ws, slot, OP_STRENGTHEN, cfg.strengthen, b[6]);
     else if (id === C_INNATE) levelled(ws, slot, OP_INNATE, cfg.innate, 0);
-    else if (id === C_ASCEND) levelled(ws, slot, OP_ASCEND, cfg.ascend, 0);
     else if (id === C_REROLL) reroll(ws, slot);
-    else if (id === C_GEM_INLAY) gemInlay(ws, slot, extra4, extra1);
-    else if (id === C_GEM_REMOVE) gemRemove(ws, slot, extra1);
+    else if (id === C_GEM_INLAY) gemInlay(ws, slot, b.readInt32BE(8), b.readInt16BE(6));
+    else if (id === C_GEM_REMOVE) gemRemove(ws, slot, b[6]);
     return true;
   }
 

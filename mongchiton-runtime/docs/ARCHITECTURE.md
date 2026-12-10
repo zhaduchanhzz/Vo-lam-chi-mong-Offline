@@ -173,8 +173,14 @@ body...      — big-endian; chuỗi = u16 độ dài + UTF-8
 | Hàng đợi lệnh: tối đa 64 message hoặc 128 KiB đang chờ | 1008 "Command queue full" |
 | Token bucket (`network/budget.cjs`) tính theo số frame | 1008 "Rate limit" |
 | `bufferedAmount` > `MAX_BUFFERED_BYTES` | 1013 "Slow consumer" |
-| Gói hỏng hoặc handler ném lỗi | 1002 |
-| Chưa đăng nhập, phiên hết hạn, nhân vật đã kết nối ở nơi khác | 1008 |
+| Malformed packet: `validate()` size mismatch, or a handler's deliberate `... length` / `direction` error, or a read past the body (`codec.isProtocolError`) | 1002 |
+| Any other handler exception (a server bug) | logged, packet dropped, socket stays open, nothing sent |
+| Malformed hello, unknown role, bad/expired session, packet before login | S114 Kick with the client's own reason (`Gói đăng nhập sai định dạng`, `Không tìm thấy nhân vật`, `Phiên đăng nhập hết hạn, hãy đăng nhập lại`, `Chưa đăng nhập`), then 1008 |
+| Same role logs in on a second socket | the newest login wins: the old socket is detached at once, gets S114 `Bạn đăng nhập ở nơi khác, bị ngắt kết nối với server.` and 1008 |
+
+S114 matters: the client (`chunk-QZCL2KT6.js`) treats a close without it as a lost connection and
+reconnects by itself, so two tabs on one role would keep taking it from each other. A reason from its
+list `I` stops the reconnect and is shown to the player.
 
 Message của mỗi socket xử lý **tuần tự** qua một chuỗi promise (`processing = processing.then(...)`), nên các handler không bị chạy đan xen trong cùng một kết nối.
 
@@ -227,7 +233,7 @@ Bên trong `gameplay.handle`, thứ tự là: guild, social, meditation (mọi g
 | `meridian.cjs` (kinh mạch) | 740 |
 | `tasks.cjs` | 300, 302–307 → S320–S326 |
 | `pvp.cjs` (PK) | 800, 802–804 → S805, S810–S812, S816–S818 |
-| `movement/walk-guard.cjs` | kiểm tra 3, 10061 → S107 khi sai |
+| `movement/walk-guard.cjs` | 3, 10061 terrain check → S107 (off by default; `WALK_GUARD=1` / `MOVE_SPEED_GUARD=1`) |
 | `drops.cjs` (đồ rơi) | 270 → S244, S250–S253 |
 | `trade.cjs` | 870 (op 1–10) → S871–S877 |
 | `mail.cjs` | 2400–2409 → S2420–S2424 |
@@ -366,7 +372,7 @@ Các luật tính thưởng là **công thức local**, chưa phải bảng gố
 - Bit 1 của mỗi byte là ô đặc; bit 8 là ô cấm ngồi thiền.
 - Kích thước VMAP phải trùng với scene, nếu không server dừng khởi động.
 - `canStep` chỉ cho đi 1 ô mỗi bước và không cho đi chéo cắt góc ô đặc.
-- Di chuyển của **người chơi** (gói 3/10061) được `movement/walk-guard.cjs` kiểm tra từng bước theo đúng `canStep` của client. Đường đi phải bắt đầu ở ô của server hoặc một ô trên đường đã được chấp nhận; sai thì gửi S107. Scene không có VMAP chỉ kiểm tra biên. Trước 2026-12-04, server chỉ kiểm tra biên map; va chạm chỉ áp dụng cho quái, đẩy lùi, nhảy và chọn điểm sinh hoặc dịch chuyển.
+- Player walking (C3/C10061) is checked against the scene bounds only (since 2026-12-11, by request): the route end must lie inside the scene and a route that starts outside it is dropped silently; walking is never answered with S107. The step-by-step `canStep` check of `movement/walk-guard.cjs` (route must start on the server tile or an accepted route tile, S107 otherwise) and the walk-rate guard (`docs/PROTOCOL-MOVE-SPEED.md`) are kept but off; `WALK_GUARD=1` / `MOVE_SPEED_GUARD=1` turn them on. Collision still applies to monsters, knockback, jumps and spawn/landing points.
 
 ---
 

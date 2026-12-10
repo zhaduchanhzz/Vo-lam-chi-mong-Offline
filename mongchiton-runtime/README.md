@@ -235,6 +235,16 @@ Tắt game server và sao lưu file state trước khi nạp.
 
 ## Changelog
 
+**2026-12-11: small bugs and movement**
+- **Walking is bounds-only again** (user decision): C3/C10061 are checked against the scene bounds only, like the earlier working server, and normal walking is never answered with an S107 reposition (that caused rubber-banding). The move-speed guard and the walk-guard terrain check are kept with their tests but off; `MOVE_SPEED_GUARD=1` / `WALK_GUARD=1` turn them on (`docs/PROTOCOL-MOVE-SPEED.md`).
+- **Packet sizes fixed against the client writers:** C6 fallback attack (u32 + u16, 6 B) no longer disconnects; C704 Thiên sinh is 6 B, C710 Khảm ngọc 12 B (`i16 slot, i32 equipId, i16 gem bag slot, i32 gemId`), C717 Thăng cấp 10 B (`i32 itemId, i16 slot, i32 material`), so opening those panels no longer closes the socket; C843 Rút TPoint is 9 B; C2041 accepts the 5-byte free-fly variant. A sweep of every fixed and variable client send through `validate()` + the gameplay handlers found one more bug: C2123 (view a stall) re-read its owner id per role and disconnected once there were two roles.
+- **Login errors and duplicate login** send S114 with the client's own reason text before closing, so the client stops auto-reconnecting. A second login of the same role takes over: the old socket gets "Bạn đăng nhập ở nơi khác, bị ngắt kết nối với server." and is detached at once.
+- **Handler exceptions** that are not malformed-packet errors are logged and the packet dropped; the socket stays open.
+- **Achievements** silent catch-up (and the feast red-packet reminder) now run once per socket at the first scene-ready, so old completions do not toast at login and later ones are not swallowed by a scene change.
+- **Auto-pickup** waits at most 3 s per try, 2 tries per drop, and gives up at once when the player did not move (LOCAL timing).
+- `/debug/client-error` and `/lapi/debug/client-error` accept the client's error reports (204, short rate-limited log line).
+- Tests: the two prestige tests no longer depend on the wall-clock week.
+
 **2026-12-04 (đợt 2): mở khoá, Công pháp, rèn trang bị, chơi một mình, bản mới, nội dung**
 - **Mở khoá theo nhiệm vụ** (`gameplay/unlocks.cjs`, `src/client-patches.cjs`): server gửi danh sách chức năng S1190 với mọi chức năng từng khoá sau nhiệm vụ đã mở; Ám khí cấp ở cấp 14, cung ở cấp 60. Lớp sửa client lúc phục vụ file (đổi chữ "hoàn thành nhiệm vụ" thành yêu cầu cấp), tắt bằng `CLIENT_PATCHES=0`.
 - **Công pháp:** thêm Dịch Cân Kinh (`dck.cjs`) và Giáng Long Thập Bát Chưởng (`gl18.cjs`, có ghép chiêu); sửa Độc Cô đếm nhầm ô trang bị.

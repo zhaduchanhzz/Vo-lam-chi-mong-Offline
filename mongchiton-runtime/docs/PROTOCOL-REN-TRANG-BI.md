@@ -52,20 +52,28 @@ OrangeMake 9168, OrangeReset 9169
 Bodies (from the store class in `main.js`; every member is a fixed size `codec.validate()` enforces):
 
 - **C 700 Info**: `u8 op · i16 slot · i32 extra` (7 bytes)
-- **C 701/703/704/710/711/717** (and every other *start*): `i16 slot · i32 material · u8 extra` (7 bytes)
+- **C 701/703/711** (`start()` / `gemRemove()`): `i16 slot · i32 material|equipId · u8 extra` (7 bytes)
+- **C 704 Innate** (`innate()`): `i16 slot · i32 itemId` (6 bytes)
+- **C 710 GemInlay** (`gemInlay()`): `i16 slot · i32 equipItemId · i16 gemBagSlot · i32 gemItemId` (12 bytes)
+- **C 717 Ascend** (`ascend()`): `i32 itemId · i16 slot · i32 material` (10 bytes; the slot comes second)
+
+Correction 2026-12-11: an earlier version of this page (and of the server) gave 704/710/717 the 7-byte
+`start()` layout, so opening Thiên sinh, Khảm ngọc or Thăng cấp closed the socket. The three writers
+above were re-read from the store class in both the readable and the obfuscated `main.js` of build
+7c1bebf98598 (decoded with `server/scripts/decode-chunk.cjs`).
 - **C 708 Agree**: `u8 op · i16 slot · u8 yes` (4 bytes)
 - **S 720 Info**: `u8 op · i16 slot · i32 itemId · i32 rate · i32 cost · i32 material · i32 count · i32 reward · i32 extra`
 - **S 721 Bar**: `u8 op · i32 ms`
 - **S 722 Result**: `u8 op · u8 ok · i16 slot`
 - **S 723 Confirm**: `u8 op · i16 slot · old · fresh`, where each list is `u8 n · n × (u8 type · i32 val · i32 max)`
 
-For gems the panel passes a socket in the `u8 extra` byte: `m-da-quy` calls
-`store.gemRemove(slot, itemId, socketIndex)` over a loop of six socket cells, and the inlay callback
-hands the equip store the chosen gem. So **C710 GemInlay** = `i16 slot · i32 gemItemId · u8 socket`
-and **C711 GemRemove** = `i16 slot · i32 equipItemId · u8 socket`.
+For gem removal the panel passes a socket in the `u8 extra` byte: `m-da-quy` calls
+`store.gemRemove(slot, itemId, socketIndex)` over a loop of six socket cells, so **C711 GemRemove** =
+`i16 slot · i32 equipItemId · u8 socket`. Inlay is `store.gemInlay(this.slot, this.itemId, bagSlot,
+gem.id)` (main.js `inlay()`): the bag slot the gem was dragged from and the gem's item id.
 
-`codec.cjs` already lists 700/707/708 (Đồ Đằng). This change adds 701/703/704/710/711/717 (all 7
-bytes) as `equipUpgradeSizes` (`equip-upgrade.cjs` `module.exports.packets.sizes`).
+`codec.cjs` already lists 700/707/708 (Đồ Đằng). This change adds 701/703/711 (7), 704 (6), 710 (12)
+and 717 (10) as `equipUpgradeSizes` (`equip-upgrade.cjs` `module.exports.packets.sizes`).
 
 ## Item instance record — the `I` reader (chunk-LTSCT4IL)
 
@@ -132,7 +140,7 @@ so none of this is dormant-for-the-mirror code.
    **S722** + S720.
 4. **C704 Innate** / **C717 Ascend**: like strengthen but raise the `innate` / `ascend` byte; a failure
    keeps the level (no drop).
-5. **C710 GemInlay** `i16 slot · i32 gemId · u8 socket` → consume one gem from the bag, append
+5. **C710 GemInlay** `i16 slot · i32 equipId · i16 gemBagSlot · i32 gemId` → consume one gem from the bag, append
    `{id,type,val}` to `gems` (next free socket), **S722** `ok 1` (free, 100%, per the captured panel
    text "Khảm/ Tách đá quý không mất đồng và Chân khí"). **C711 GemRemove** `i16 slot · i32 equipId ·
    u8 socket` → drop that socket, return the gem to the bag.
@@ -196,7 +204,7 @@ running game.
 
 - **gameplay.cjs**: construct `equipUpgrade`, chain its `handle` right after `tuteng.handle` (so op 14
   stays with Đồ Đằng), fold `equipUpgrade.bonuses(r)` into `stats()`, export it.
-- **codec.cjs**: `...equipUpgradeSizes` (701/703/704/710/711/717 = 7) added to the per-module block.
+- **codec.cjs**: `...equipUpgradeSizes` (701/703/711 = 7, 704 = 6, 710 = 12, 717 = 10) added to the per-module block.
 - **inventory.cjs**: the shared `writeInstanceTail` helper (exported) emits the variable-length
   stars/opts/gems/innate/ascend record; `snapshot`, `body` and `writeItem` call it.
 - Everything persists on `role.inventory.slots[]` (plain arrays/objects), so it round-trips through

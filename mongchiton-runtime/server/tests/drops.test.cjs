@@ -192,6 +192,36 @@ test('auto-pickup follows the auto config and walks with the auto move packet', 
   assert.equal(h.drops.autoPick(a, c, auto, h.now()), false, 'outside the AFK range');
 });
 
+test('auto-pickup gives up an unreachable drop within 3 s and a stuck one at once', () => {
+  const h = setup({ rest: 0 });
+  const a = h.player(1, 70, 20), auto = { x: 70, y: 20, next: 0 };
+  h.drops.killed(a, h.monster());
+  const c = Object.assign(defaults(), { isAutoPickUpDrug: 1 });
+  const moves = () => h.packets.filter(p => p.id === 1135).length;
+  h.packets.length = 0;
+  // The player does not move at all: the first wait runs out and the item is skipped, no second try.
+  assert.equal(h.drops.autoPick(a, c, auto, h.now()), true);
+  assert.equal(moves(), 1);
+  const first = a.loot.id;
+  h.advance(3000);
+  assert.equal(h.drops.autoPick(a, c, auto, h.now()), false, 'skipped after one wait of at most 3 s');
+  assert.equal(moves(), 1);
+  assert.ok(a.lootSkip.has(first));
+  // A player who walks but never arrives gets two tries in all.
+  const b = h.player(2, 70, 20), autoB = { x: 70, y: 20, next: 0 };
+  h.drops.killed(b, h.monster({ id: 10020001002 }));
+  h.packets.length = 0;
+  assert.equal(h.drops.autoPick(b, c, autoB, h.now()), true);
+  const chased = b.loot.id;
+  h.move(b, 71, 20); h.advance(3000);
+  assert.equal(h.drops.autoPick(b, c, autoB, h.now()), true, 'moved, so a second try');
+  assert.equal(moves(), 2);
+  h.move(b, 72, 20); h.advance(3000);
+  h.drops.autoPick(b, c, autoB, h.now());
+  assert.ok(b.lootSkip.has(chased), 'never more than two tries per item');
+  assert.notEqual(b.loot?.id, chased);
+});
+
 test('gameplay wires kills, pickup and auto together', t => {
   t.mock.method(Math, 'random', () => 0);
   const packets = [], world = new World({ enter: () => {}, leave: () => {} });

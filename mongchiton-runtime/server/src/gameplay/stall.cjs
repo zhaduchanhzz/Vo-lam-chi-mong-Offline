@@ -162,7 +162,9 @@ module.exports = function stall({ send, clients, roles, save, inventory, mail, r
       const name = [...rd.str().trim()].slice(0, NAME_MAX).join(''); rd.end();
       state(ws.role).name = name; save(); mine(ws);
     } else if (id === C.View) {
-      const owner = roles().find(r => r.id === rd.i32()); rd.end();
+      // Read the i32 once: inside find() it was re-read per role and threw past the body end.
+      const ownerId = rd.i32(); rd.end();
+      const owner = roles().find(r => r.id === ownerId);
       sweep();
       if (owner) view(ws, owner); else notice(ws, 'Không tìm thấy gian hàng.');
     } else if (id === C.Buy) {

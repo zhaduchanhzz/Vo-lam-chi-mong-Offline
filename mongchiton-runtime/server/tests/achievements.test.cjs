@@ -310,3 +310,43 @@ test('black-box: open/info/claim/compare wire path', { timeout: 20000, skip: pro
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+// The silent catch-up runs once per socket at the first scene-ready (C2), not on every C2: enter()
+// clears ws.ready on each transfer, so C2 comes again after a travel and must not swallow toasts.
+test('black-box: login folds old achievements silently; one met after a travel still toasts', { timeout: 30000 }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mct-ach-login-'));
+  const port = 42641, state = path.join(dir, 'state.json');
+  // Level 15 meets 3001 (level 10) already; 899 s online is one second short of 1001 (15 minutes).
+  await fs.writeFile(state, JSON.stringify({ next: 2, roles: [{ id: 1, account: 'y', name: 'Y', party: 1, head: 10, sex: 0, body: 158,
+    level: 15, scene: 20001, x: 85, y: 92, wallet: { gold: 10 }, achievements: { onlineSeconds: 899 } }] }));
+  const child = spawn(process.execPath, ['server/index.cjs'], { env: { ...process.env, OPEN_LOGIN: '1', MYSQL_URL: '', REDIS_URL: '',
+    PORT: String(port), STATE_FILE: state, SAVE_INTERVAL_MS: '60000', CDN_MISS_LOG: path.join(dir, 'miss.log') }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let ws;
+  try {
+    await once(child.stdout, 'data');
+    const { token } = await (await fetch(`http://127.0.0.1:${port}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ account: 'y' }) })).json();
+    ws = new WebSocket(`ws://127.0.0.1:${port}/ws`); await once(ws, 'open');
+    const messages = []; ws.on('message', b => messages.push(b));
+    const of = id => messages.filter(b => b.readInt32BE(2) === id);
+    const hello = Buffer.alloc(8 + Buffer.byteLength(token));
+    hello.writeUInt16BE(3); hello.writeUInt16BE(Buffer.byteLength(token), 2); hello.write(token, 4); hello.writeInt32BE(1, 4 + Buffer.byteLength(token));
+    ws.send(frame(1, hello));
+    await until(() => of(102).length);
+    ws.send(frame(2, i32(20001)));
+    await until(() => of(103).length);
+    await delay(300);
+    assert.equal(of(582).length, 0, 'what was already met at login is folded in without a toast');
+    // Travel (scene change -> C2 again) after 1001 became due but before the next 5 s evaluation.
+    await delay(1200);
+    ws.send(frame(2041, i32(20002)));
+    await until(() => of(102).length === 2);
+    ws.send(frame(2, i32(20002)));
+    for (let i = 0; i < 80 && !of(582).length; i++) await delay(100);
+    const toasts = of(582).map(b => b.readInt32BE(6));
+    assert.deepEqual(toasts, [1001], 'the newly met achievement is announced, the old one is not');
+  } finally {
+    ws?.terminate();
+    if (child.exitCode === null) { const exit = once(child, 'exit'); child.kill('SIGKILL'); await exit; }
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

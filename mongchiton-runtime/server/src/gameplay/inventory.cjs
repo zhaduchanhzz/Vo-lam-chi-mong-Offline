@@ -200,7 +200,8 @@ module.exports = function inventory({ send, save, stats, mana, self, sheet, useB
     send(ws,855,w=>{w.u8(tab).u32(Math.max(1,Math.ceil((Date.parse(limitStateDay(ws.role))+86400000-7*3600000-Date.now())/1000))).u16(rows.length);for(const row of rows)w.i32(row.id).i32(mallLimits.get(row.id)).i32(purchases[row.id]||0);});
   }
   function mall(ws,id,b) {
-    const sizes={840:5,841:8,842:5,843:4,844:0};
+    // 843 Withdraw is i32 amount, u8 kind, i32 0 (chunk-GGPOOTDX.js withdraw(), the Rút TPoint panel).
+    const sizes={840:5,841:8,842:5,843:9,844:0};
     if(b.length!==sizes[id])throw Error('mall packet length');
     if(id===843) { send(ws,112,w=>w.u8(1).str('TPoint local dùng thử, không hỗ trợ rút/nạp tiền thật.'));return true; }
     if(id===844){send(ws,854,w=>w.f64(0).f64(0).u8(0).i32(0));return true;}

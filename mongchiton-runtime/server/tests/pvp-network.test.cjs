@@ -9,7 +9,7 @@ const of = (list, id) => list.filter(p => p.readInt32BE(2) === id);
 
 // Scene 20003 (Đại Thắng Quan) has permitPvp true; 20001 (Chung Nam Sơn 2) has permitPvp false.
 // In 20003 the tile north of (122,11) is solid and (122..126, 11) is open.
-test("PvP over the wire: mode packet, hits in a PvP scene, refusal in a safe scene, wall steps corrected", { timeout: 20000 }, async () => {
+test("PvP over the wire: mode packet, hits in a PvP scene, refusal in a safe scene, walking never repositioned", { timeout: 20000 }, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mct-pvp-")), port = 41100, state = path.join(dir, "state.json");
   await fs.writeFile(state, JSON.stringify({ next: 5, roles: [
     role(1, "a", 20003, 122, 11), role(2, "b", 20003, 124, 11), role(3, "c", 20001, 85, 92), role(4, "d", 20001, 86, 92)] }));
@@ -66,18 +66,24 @@ test("PvP over the wire: mode packet, hits in a PvP scene, refusal in a safe sce
     assert.ok(of(c.messages, 112).some(p => p.subarray(6).toString().includes("Bản đồ này cấm PK")));
     assert.equal(of(d.messages, 109).length, 0);
 
-    // Walking: a step north into the wall is answered with S107 and nobody sees a walk.
+    // Walking is bounds-only (the speed/terrain guards are off by default): even a route the client's
+    // own pathing would not make (north into the wall) is relayed and never answered with S107.
     b.messages.length = 0;
     a.ws.send(frame(10061, Buffer.from([0, 122, 0, 11, 1, 0x10, 0])));
-    await until(() => of(a.messages, 107).length);
-    const pos = of(a.messages, 107)[0];
-    assert.deepEqual([pos.readUInt32BE(6), pos.readInt16BE(10), pos.readInt16BE(12)], [1, 122, 11]);
-    await delay(50);
-    assert.equal(of(b.messages, 105).length, 0);
-    // A legit walk east along open tiles goes through.
-    a.ws.send(frame(10061, Buffer.from([0, 122, 0, 11, 2, 0x33, 0])));
-    await until(() => of(b.messages, 105).length);
-    assert.equal(of(a.messages, 107).length, 1);
+    await until(() => of(b.messages, 105).length === 1);
+    // Rapid re-clicks along open tiles, each from a tile of the previous route (the client's pattern):
+    // every one reaches the observer and none is repositioned.
+    for (let i = 0; i < 8; i++) {
+      a.ws.send(frame(10061, Buffer.from([0, 122 + (i % 2), 0, 11, 2, 0x33, 0])));
+      await delay(20);
+    }
+    await until(() => of(b.messages, 105).length === 9);
+    // A route starting outside the scene is dropped silently.
+    a.ws.send(frame(10061, Buffer.from([0x7f, 0, 0, 11, 1, 0x30, 0])));
+    await delay(80);
+    assert.equal(of(b.messages, 105).length, 9);
+    assert.equal(of(a.messages, 107).length, 0, "no S107 for walking");
+    assert.equal(a.ws.readyState, WebSocket.OPEN);
   } finally {
     for (const ws of sockets) ws.terminate();
     if (child.exitCode === null) { const exit = once(child, "exit"); child.kill("SIGKILL"); await exit; }

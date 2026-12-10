@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { Writer, frames, validate } = require('../src/network/codec.cjs');
+const { Writer, frames, validate, isProtocolError } = require('../src/network/codec.cjs');
 const { Sessions } = require('../src/session/sessions.cjs');
 const { Budget } = require('../src/network/budget.cjs');
 test('codec retains big-endian framing and rejects truncated batches before dispatch', () => {
@@ -18,6 +18,30 @@ test('codec retains big-endian framing and rejects truncated batches before disp
   assert.throws(() => validate(4, Buffer.from([1,0,9])));
   assert.throws(() => validate(10061, Buffer.from([0,85,0,92,1,0xf0,0])));
   validate(10061, Buffer.from([0,85,0,92,2,0x33,0]));
+});
+test('client-sized variants: C6 fallback attack, C2041 free fly, C843 withdraw', () => {
+  validate(6, Buffer.alloc(4)); validate(6, Buffer.alloc(6));          // main.js i32 / chunk-RULH24N7 u32+u16
+  assert.throws(() => validate(6, Buffer.alloc(5)), /length/);
+  validate(2041, Buffer.alloc(4)); validate(2041, Buffer.alloc(5));    // i32 scene [+ u8 1 on a Free quote]
+  assert.throws(() => validate(2041, Buffer.alloc(6)), /length/);
+  assert.throws(() => validate(2040, Buffer.alloc(5)), /length/);      // FlyAsk has no variant
+  // C843 Withdraw is i32,u8,i32 (9 B); the mall handler refuses it with a notice instead of a throw.
+  const sent = [];
+  const inv = require('../src/gameplay/inventory.cjs')({ send: (ws, id) => sent.push(id), save() {}, self() {}, sheet() {} });
+  const ws = { ready: true, readyState: 1, role: { id: 1, level: 10, copper: 0, scene: 20001, x: 1, y: 1 } };
+  inv.init(ws.role);
+  assert.equal(inv.handle(ws, 843, Buffer.alloc(9)), true);
+  assert.deepEqual(sent, [112]);
+  assert.throws(() => inv.handle(ws, 843, Buffer.alloc(4)), /length/);
+});
+test('only malformed-packet errors count as protocol errors (they close the socket)', () => {
+  for (const m of ['packet length', 'cast length', 'walk length', 'direction', 'frame header', 'binary required', 'auto start', 'vanbao op'])
+    assert.equal(isProtocolError(Error(m)), true, m);
+  let range; try { Buffer.alloc(2).readInt32BE(0); } catch (e) { range = e; }
+  assert.equal(isProtocolError(range), true, 'reading past a short body');
+  let bug; try { null.x; } catch (e) { bug = e; }
+  assert.equal(isProtocolError(bug), false, 'a handler bug is logged, not a disconnect');
+  assert.equal(isProtocolError(Error('bag full')), false);
 });
 test('sessions expire and enforce a bounded capacity', () => {
   const s = new Sessions(1000, 1); s.set('a','alice');

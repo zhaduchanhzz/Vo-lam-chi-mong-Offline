@@ -1,5 +1,12 @@
 # Kiểm tra tốc độ di chuyển (move-speed guard)
 
+> **Off by default (2026-12-11, at the user's request).** The guard made the server answer ordinary
+> walking with S107 repositions (rubber-banding). Player walking is now checked against the scene
+> bounds only, as the earlier working server did, and no S107 is ever sent for C3/C10061. The module
+> and its pure tests are kept: `MOVE_SPEED_GUARD=1` re-enables it (together with the walk-guard
+> terrain check, which it runs inside), and `WALK_GUARD=1` re-enables only the terrain check.
+> Everything below describes the guard when it is switched on.
+
 ## Problem
 
 `walk-guard.cjs` validates every step of a Walk packet (C10061) against the scene's collision map, but

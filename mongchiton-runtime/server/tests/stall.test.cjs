@@ -78,6 +78,11 @@ test('listing escrows the stack; the market lists, searches and shows the stall'
   const shown = rows(v);
   assert.equal(shown[0].item.bind, 0);
   assert.equal(v.left(), 0);
+  // Viewing a stall whose owner is not the first role in the roster (the owner id is read once).
+  h.api.handle(s, C.View, body(w => w.i32(2)));
+  assert.equal(read(h.last(S.View, s).b).i32(), 2);
+  h.api.handle(s, C.View, body(w => w.i32(99)));
+  assert.match(noticeOf(h, s), /Không tìm thấy gian hàng/);
 });
 
 test('buying is atomic, pays an offline seller, and the same lot cannot be bought twice', () => {

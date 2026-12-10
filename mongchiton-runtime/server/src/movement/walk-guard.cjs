@@ -1,4 +1,6 @@
 // Server-side check of the player's own steps (C3 Stop, C10061 Walk) against the scene's VMAP.
+// OFF by default since 2026-12-11 (walking is bounds-only, no S107); app.cjs builds it only with
+// WALK_GUARD=1 or MOVE_SPEED_GUARD=1.
 //
 // What a legit client sends (chunk-RULH24N7.js, decoded):
 //   - Walk 10061 (`ti`): i16 x, i16 y of the route tile the chunk starts on, u8 n (≤ 120), n 4-bit directions

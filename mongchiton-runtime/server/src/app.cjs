@@ -123,6 +123,21 @@ async function session(account) {
   await sessions.set(token, account);
   return token;
 }
+// One short log line per client IP every 10 s; the body is read up to 16 KB and never stored.
+const clientErrorSeen = new Map();
+async function clientError(req, res) {
+  if (req.method !== "POST") { res.writeHead(405, { Allow: "POST" }); return res.end(); }
+  let raw = "";
+  for await (const c of req) { raw += c; if (raw.length > 16384) break; }
+  const ip = clientIp(req), now = Date.now();
+  if (now - (clientErrorSeen.get(ip) || 0) >= 10000) {
+    if (clientErrorSeen.size > 1000) clientErrorSeen.clear();
+    clientErrorSeen.set(ip, now);
+    console.warn("client error", ip, raw.replace(/\s+/g, " ").slice(0, 300));
+  }
+  res.writeHead(204);
+  res.end();
+}
 const server = http.createServer(async (req, res) => {
   try {
     let u = new URL(req.url, "http://localhost"),
@@ -146,6 +161,9 @@ const server = http.createServer(async (req, res) => {
       });
     // Client performance beacons (main.js `gz`): accepted and dropped.
     if (p === "/debug/client-perf") { res.writeHead(204); return res.end(); }
+    // Client error reports (chunk-ZJQM76WU.js `ee`: POST JSON to "/debug/client-error", prefixed with
+    // the api base, so "/lapi/debug/client-error" with vlcm.client.json). Logged briefly, then dropped.
+    if (p === "/debug/client-error" || p === "/lapi/debug/client-error") return clientError(req, res);
     if (p === "/dang-ky" || p === "/dang-ky/" || p === "/register" || p === "/register/") {
       if (!p.endsWith("/")) { res.writeHead(301, { Location: p + "/" }); return res.end(); }
       res.writeHead(200, {
@@ -311,7 +329,7 @@ const server = http.createServer(async (req, res) => {
     res.end("Server error");
   }
 });
-const { Writer, frames, validate } = require("./network/codec.cjs");
+const { Writer, frames, validate, isProtocolError } = require("./network/codec.cjs");
 function send(ws, id, fn = () => {}) {
   if (ws.readyState !== 1) return;
   if (ws.bufferedAmount > config.maxBufferedBytes) { metrics.backpressure++; ws.close(1013, "Slow consumer"); return; }
@@ -333,10 +351,17 @@ const world = new World({
   leave: (peer, entity) => send(peer, 104, w => w.u16(1).u32(entity.id)),
 });
 const collision = new (require("./map/collision.cjs").CollisionMaps)(scenes,path.join(ROOT,"resolved-data/map"),sceneMapLayerDirs);
-// Move-speed guard: bounds the walk rate to the player's server-known move speed (gameplay.movementSpeed,
-// read lazily so it sees mounts/slow). walk-guard repositions anything faster. docs/PROTOCOL-MOVE-SPEED.md.
-const speedGuard = require("./movement/move-speed-guard.cjs").createSpeedGuard({ speed: ws => gameplay.movementSpeed(ws) });
-const walkGuard = require("./movement/walk-guard.cjs").createWalkGuard({ collision, send, speedGuard });
+// Player walking (C3 Stop, C10061 Walk) is checked against the scene bounds only, as the earlier
+// working server did: the client's own pathing decides the steps and normal walking is never answered
+// with an S107 reposition (that rubber-banded players). Both stricter checks are kept but OFF by default:
+//   WALK_GUARD=1        step-by-step terrain check (walk-guard.cjs), S107 on a wall step;
+//   MOVE_SPEED_GUARD=1  that plus the walk-rate bucket (move-speed-guard.cjs, docs/PROTOCOL-MOVE-SPEED.md).
+const speedGuard = process.env.MOVE_SPEED_GUARD === "1"
+  ? require("./movement/move-speed-guard.cjs").createSpeedGuard({ speed: ws => gameplay.movementSpeed(ws) })
+  : undefined;
+const walkGuard = speedGuard || process.env.WALK_GUARD === "1"
+  ? require("./movement/walk-guard.cjs").createWalkGuard({ collision, send, speedGuard })
+  : null;
 // Dead-actor packet policy: while a player is dead, gameplay mutations are rejected. docs/PROTOCOL-DEAD-ACTOR.md.
 const deadPolicy = require("./gameplay/dead-policy.cjs")({ send });
 const gameplay = require("./gameplay/gameplay.cjs")({ send, clients, save, world, collision, scenes, roles:()=>db.roles, trainingDummy: process.env.TRAINING_DUMMY === "1", transfer: transferScene, landing: landingPoint, createRole });
@@ -428,26 +453,47 @@ const pingTimer = setInterval(() => {
     if (peer.role) send(peer, 10002, (w) => w.f64(Date.now()).u16(0));
 }, 5000);
 pingTimer.unref();
+// Logout work for one socket, run once: on its close event, or at once when a newer login of the same
+// role takes over (then the old socket's late close event must not touch the new session).
+function detach(ws) {
+  if (ws.detached) return;
+  ws.detached = true;
+  clients.delete(ws);
+  if(ws.role)gameplay.social.logout(ws);
+  if(ws.role)for(const m of [gameplay.mentor,gameplay.wedding,gameplay.arena,gameplay.huashan])m.logout(ws);
+  if(ws.role)gameplay.questSpawns.logout(ws);
+  gameplay.meditation.stop(ws);
+  gameplay.jump.stop(ws);
+  gameplay.death.stop(ws);
+  if (ws.role && owners.get(ws.role.id) === ws) {
+    owners.delete(ws.role.id);
+    if (ws.entity) world.remove(ws.entity);
+  }
+  ws.entity = null; ws.ready = false;
+  if (ws.role) { save(); checkpoint.flush().catch(error => console.error("logout save", error.code || "failed")); }
+}
+// S114 Kick (str reason) before closing. The client (chunk-QZCL2KT6.js) treats a close WITHOUT it as
+// a lost connection and reconnects on its own; a reason from its list `I` stops that and shows the
+// text. Every reason below is one of the client's own strings from that list.
+const KICK = {
+  format: "Gói đăng nhập sai định dạng",
+  noRole: "Không tìm thấy nhân vật",
+  noLogin: "Chưa đăng nhập",
+  expired: "Phiên đăng nhập hết hạn, hãy đăng nhập lại",
+  inUse: "Tài khoản đang được dùng ở nơi khác",
+  replaced: "Bạn đăng nhập ở nơi khác, bị ngắt kết nối với server.",
+};
+function kick(ws, text, reason) {
+  send(ws, 114, w => w.str(text));
+  ws.close(1008, reason);
+}
 const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 65536 });
 wss.on("connection", (ws) => {
   if (draining || clients.size >= config.maxConnections) { ws.close(1013, "Unavailable"); return; }
   ws.budget = new Budget(config.packetRate, config.packetBurst);
   clients.add(ws);
   ws.on("error", console.error);
-  ws.on("close", () => {
-    clients.delete(ws);
-    if(ws.role)gameplay.social.logout(ws);
-    if(ws.role)for(const m of [gameplay.mentor,gameplay.wedding,gameplay.arena,gameplay.huashan])m.logout(ws);
-    if(ws.role)gameplay.questSpawns.logout(ws);
-    gameplay.meditation.stop(ws);
-    gameplay.jump.stop(ws);
-    gameplay.death.stop(ws);
-    if (ws.role && owners.get(ws.role.id) === ws) {
-      owners.delete(ws.role.id);
-      if (ws.entity) world.remove(ws.entity);
-    }
-    if (ws.role) { save(); checkpoint.flush().catch(error => console.error("logout save", error.code || "failed")); }
-  });
+  ws.on("close", () => detach(ws));
   let pending = 0, pendingBytes = 0, processing = Promise.resolve();
   ws.on("message", (data, isBinary) => {
     if (pending >= 64 || pendingBytes + data.length > 131072) { ws.close(1008, "Command queue full"); return; }
@@ -459,8 +505,14 @@ wss.on("connection", (ws) => {
       const batch = frames(data);
       if (!ws.budget.take(batch.length)) { metrics.rateLimited++; ws.close(1008, "Rate limit"); return; }
       for (const { id, body: b } of batch) {
-        validate(id, b);
+        try { validate(id, b); } catch (e) {
+          if (id === 1) { metrics.packetErrors++; console.error("packet", e.message); kick(ws, KICK.format, "Malformed login"); return; }
+          throw e;
+        }
         metrics.packetsIn++;
+        // A handler bug (anything but a malformed-packet error) is logged and the packet dropped; the
+        // socket stays open. The catch is at the end of this loop body (left unindented).
+        try {
         let p = 0;
         const str = () => {
           let n = b.readUInt16BE(p);
@@ -475,14 +527,20 @@ wss.on("connection", (ws) => {
           let token = str(),
             rid = b.readInt32BE(p);
           let r = db.roles.find((r) => r.id === rid);
-          if (!r || await sessions.get(token) !== r.account) {
-            ws.close(1008, "Invalid session");
-            return;
-          }
+          if (!r) { kick(ws, KICK.noRole, "Invalid session"); return; }
+          if (await sessions.get(token) !== r.account) { kick(ws, KICK.expired, "Invalid session"); return; }
           const expires = await sessions.expiresAt(token);
           if (ws.readyState !== 1) return;
-          if (expires <= Date.now()) { ws.close(1008, "Session expired"); return; }
-          if (ws.role || owners.has(r.id)) { ws.close(1008, "Role already connected"); return; }
+          if (expires <= Date.now()) { kick(ws, KICK.expired, "Session expired"); return; }
+          if (ws.role) { kick(ws, KICK.inUse, "Role already connected"); return; }
+          // The same role logged in again (a second tab, or a reconnect while the old socket is
+          // half-open): the newest login wins. The old one is told why (its client then stops
+          // reconnecting, so two tabs cannot keep taking the role from each other) and detached now.
+          const old = owners.get(r.id);
+          if (old && old !== ws) {
+            detach(old);
+            kick(old, KICK.replaced, "Replaced by a new login");
+          }
           owners.set(r.id, ws);
           ws.sessionToken = token;
           ws.sessionExpires = expires;
@@ -503,8 +561,8 @@ wss.on("connection", (ws) => {
           continue;
         }
         let r = ws.role;
-        if (!r) { ws.close(1008, "Login required"); return; }
-        if (Date.now() >= ws.sessionExpires) { ws.close(1008, "Session expired"); return; }
+        if (!r) { kick(ws, KICK.noLogin, "Login required"); return; }
+        if (Date.now() >= ws.sessionExpires) { kick(ws, KICK.expired, "Session expired"); return; }
         // The client may still send movement/portal packets during its predicted
         // flight. Ignore them: S107 would cancel the animation and snap the camera.
         if ([3, 10061, 10051].includes(id) && gameplay.jump.flying(ws)) { gameplay.jump.queueGround(ws,id,b); continue; }
@@ -578,6 +636,12 @@ wss.on("connection", (ws) => {
           for (const m of [gameplay.doiPhai, gameplay.honHoan, gameplay.lucLong, gameplay.thienPhu, gameplay.yuanpan, gameplay.vanBao]) m.login(ws);
           gameplay.inventory.qualities(ws);              // S1442: item quality colours (docs/ITEM-ASSETS.md)
           gameplay.welfare.login(ws);                    // Phúc lợi: count the login day, push the Hint dots
+          // Once per socket, not per scene: enter() clears ws.ready on every transfer, so C2 comes again.
+          if (!ws.loginDone) {
+            ws.loginDone = true;
+            gameplay.achievements.login(ws);             // silent catch-up of already-met achievements
+            gameplay.feast.login(ws);                    // unclaimed red-packet reminder
+          }
           send(ws,116,w=>{w.u32(r.id);appearance.write(w,r)});
           continue;
         }
@@ -596,7 +660,7 @@ wss.on("connection", (ws) => {
           if (!ws.ready) continue;
           const x = b.readInt16BE(0), y = b.readInt16BE(2), scene = scenes.get(r.scene);
           if (x < 0 || y < 0 || x >= scene.w || y >= scene.h) continue;
-          if (!walkGuard.stop(ws, x, y)) continue;
+          if (walkGuard && !walkGuard.stop(ws, x, y)) continue;
           r.x = x; r.y = y;
           world.move(ws.entity, x, y);
           for (const peer of world.observers(ws.entity))
@@ -619,14 +683,16 @@ wss.on("connection", (ws) => {
             n = b[4],
             dx = [-1, 0, 1, 1, 1, 0, -1, -1],
             dy = [-1, -1, -1, 0, 1, 1, 1, 0];
+          let s = scenes.get(r.scene);
+          // Sanity only: a route that starts outside the scene is dropped silently (no S107).
+          if (x < 0 || y < 0 || x >= s.w || y >= s.h) continue;
           for (let i = 0; i < n; i++) {
             let d = (b[5 + (i >> 1)] >> (i % 2 ? 0 : 4)) & 15;
             if (d > 7) throw Error("direction");
             x += dx[d];
             y += dy[d];
           }
-          if (!walkGuard.walk(ws, b)) continue;
-          let s = scenes.get(r.scene);
+          if (walkGuard && !walkGuard.walk(ws, b)) continue;
           if (x >= 0 && y >= 0 && x < s.w && y < s.h) {
             r.x = x;
             r.y = y;
@@ -658,6 +724,12 @@ wss.on("connection", (ws) => {
             enter(ws);
             save();
           }
+        }
+        } catch (e) {
+          // A failed hello (e.g. the session store) still closes: without S114 the client retries.
+          if (id === 1 || isProtocolError(e)) throw e;
+          metrics.packetErrors++;
+          console.error("handler", id, e?.stack || e);
         }
       }
     } catch (e) {

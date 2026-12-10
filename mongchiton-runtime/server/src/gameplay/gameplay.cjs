@@ -682,7 +682,9 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
     }
     if (id === 200 || id === 6) {
       if (!ws.ready) return true;
-      if (b.length !== (id === 200 ? 8 : 4)) throw Error("cast length");
+      // C6 Attack: main.js sends u32 target (4 B); the fallback attack in chunk-RULH24N7.js sends
+      // u32 target + u16 0 (6 B). Both carry the target first; the trailing u16 is ignored.
+      if (id === 200 ? b.length !== 8 : b.length !== 4 && b.length !== 6) throw Error("cast length");
       let skill = id === 200 ? b.readInt32BE() : 50000,
         target = b.readUInt32BE(id === 200 ? 4 : 0),
         k = r.known[skill],

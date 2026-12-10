@@ -98,7 +98,8 @@ state.
 
 ## Behaviour
 
-- Progress is folded in on login (silently, no toast — catches up a high-level character), on the 5 s
+- Progress is folded in on login (silently, no toast — catches up a high-level character; app.cjs runs
+  it once per socket at the first scene-ready C2, not on the C2 that follows every scene change), on the 5 s
   `tick`, and before answering Info. A newly completed achievement awards its `point` immediately and
   pushes **S582** (one toast). Its reward **title** string is recorded on `role.achievements.titles`,
   and if a danh-hiệu definition shares that name it is also added to `role.titlesGranted` so it shows on
