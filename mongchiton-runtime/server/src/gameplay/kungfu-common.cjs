@@ -19,9 +19,13 @@ const itemName = (id) => items.find((it) => it.id === id)?.name || "vật phẩm
 const bag = (r) => (r.inventory?.slots || []).filter((it) => (it.slot || 0) >= 100);
 const count = (r, id) =>
   id ? bag(r).reduce((n, it) => (it.id === id ? n + (it.count || 0) : n), 0) : 0;
-// All or nothing: returns a Vietnamese reason and spends nothing, or spends and returns null.
+// All or nothing: returns the refusal text and spends nothing, or spends and returns null.
+// The Mộng Chí Tôn client defines no item-shortage text for either tab, so the wording is the
+// closest original one: Võ Lâm Chi Mệnh notice-table id 68 "Số lượng [$0] của bạn không đủ"
+// (resolved-data/volamcm-licensed/raw/bdb3a6e6/assets/notice-table.json).
 function take(r, needed) {
-  for (const [id, n] of needed) if (count(r, id) < n) return "Không đủ " + itemName(id) + ".";
+  for (const [id, n] of needed)
+    if (count(r, id) < n) return "Số lượng [" + itemName(id) + "] của bạn không đủ";
   for (const [id, n] of needed) {
     let left = n;
     for (const it of bag(r))

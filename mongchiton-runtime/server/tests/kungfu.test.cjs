@@ -172,7 +172,8 @@ test("Dịch Cân Kinh refuses under level 61, past the next thức, without ite
   assert.match(skip.text(), /vượt cấp/);
   const poor = harness(createDck, {});
   poor.m.handle(poor.ws, 761, u8(1, 0));
-  assert.match(poor.text(), /Không đủ Dịch Cân Đơn/);
+  // No client text exists for this: Võ Lâm Chi Mệnh notice-table id 68, shared with Giáng Long.
+  assert.equal(poor.text(), "Số lượng [Dịch Cân Đơn] của bạn không đủ");
   const done = harness(createDck, { dck: { grade: 12, lucky: 0, jiyuan: 0, bless: false } });
   done.m.handle(done.ws, 761, u8(13, 0));
   assert.equal(read(done.last(773), yt).status, 2);
@@ -260,6 +261,25 @@ test("C767 learn takes the row's `show`, spends copper and Bí Kíp Giáng Long,
   assert.equal(h.r.gl18.grade, 1);
   assert.equal(h.count(2042), 9 - row.itemCount);
   assert.equal(h.r.copper, 10_000_000 - row.copper);
+  // notice-table 1920, $0 = the thức just learned.
+  assert.equal(h.text(), "Lĩnh ngộ [Hàng Long Hữu Hối] Thành công!");
+  // A thức already learned: the page's own a.already (backstop, the page checks it itself).
+  const copper = h.r.copper;
+  h.m.handle(h.ws, 767, u8(row.show));
+  assert.equal(read(h.last(773), yt).status, 2);
+  assert.equal(h.text(), "Đã lĩnh ngộ thức này");
+  assert.equal(h.r.copper, copper);
+});
+
+test("Giáng Long without enough Bí Kíp: notice-table 68 wording, nothing spent", () => {
+  const row = table.gl18[0];
+  const h = harness(createGl18, { slots: [{ slot: 100, id: 2042, count: row.itemCount - 1 }] });
+  h.m.handle(h.ws, 767, u8(row.show));
+  assert.equal(read(h.last(773), yt).status, 2);
+  assert.equal(h.text(), "Số lượng [Bí Kíp Giáng Long] của bạn không đủ");
+  assert.equal(h.r.copper, 10_000_000);
+  assert.equal(h.count(2042), row.itemCount - 1);
+  assert.equal(h.r.gl18.grade, 0);
 });
 
 test("a failed Giáng Long attempt adds ceil(luckyMax × ratio) chúc phúc; level 70 gate; copper gate", () => {
@@ -272,10 +292,11 @@ test("a failed Giáng Long attempt adds ceil(luckyMax × ratio) chúc phúc; lev
   const low = harness(createGl18, { level: 69, slots: [{ slot: 100, id: 2042, count: 9 }] });
   low.m.handle(low.ws, 767, u8(1));
   assert.equal(read(low.last(773), yt).status, 2);
-  assert.match(low.text(), /cấp 70/);
+  // main.js Bi[] gl18 `low`, verbatim (no trailing period).
+  assert.equal(low.text(), "Xin lỗi, chỉ có người chơi trên cấp 70 mới có thể luyện Giáng Long Thập Bát Chưởng");
   const poor = harness(createGl18, { copper: 10, slots: [{ slot: 100, id: 2042, count: 9 }] });
   poor.m.handle(poor.ws, 767, u8(1));
-  assert.match(poor.text(), /Không đủ đồng/);
+  assert.equal(poor.text(), "Không đủ đồng");
   assert.equal(poor.count(2042), 9);
 });
 
@@ -299,6 +320,7 @@ test("the chưởng arrives at thức 6, moves to 88002 at 12 and 88003 at 18 ke
   assert.equal(s.mainSkill, 88003);
   h.m.handle(h.ws, 767, u8(18));
   assert.equal(read(h.last(773), yt).status, 2, "all 18 learned");
+  assert.equal(h.text(), "Giáng Long Thập Bát Chưởng đạt cấp cao nhất!");
   // Stats are the row whose `show` is the learned count; skillGrade adds to every other skill.
   const top = table.gl18[17];
   assert.deepEqual(createGl18.add(h.r), [top.attack, top.defence, top.crit, top.dodge, top.hp, top.mp, top.sp]);
@@ -311,13 +333,15 @@ test("Gl18Mix: open slots only, only special.mixSkills the character learned, 0 
   const known = { 53008: { level: 5, slot: 0 }, 52002: { level: 5, slot: 0 }, 51013: { level: 9, slot: 0 } };
   const h = harness(createGl18, { known, gl18: { grade: 12, lucky: 0, mix: [0, 0, 0, 0] } });
   const mix = () => read(h.last(772), xt).mix;
+  const notices = () => h.packets.filter((p) => p.id === 112).length;
   h.m.handle(h.ws, 768, mixBody(3, 53008));
-  assert.match(h.text(), /chưa mở/);
+  // A closed slot: no original text exists and the page never sends one, so only S772 answers.
+  assert.equal(notices(), 0);
   assert.deepEqual(mix(), [0, 0, 0, 0]);
   h.m.handle(h.ws, 768, mixBody(1, 51013));
-  assert.match(h.text(), /không thể đưa vào tổ hợp/);
+  assert.equal(h.text(), "Không thể kéo vào: Kỹ năng này không thể kết hợp với Giáng Long Thập Bát Chưởng");
   h.m.handle(h.ws, 768, mixBody(1, 53010));
-  assert.match(h.text(), /Chưa học/);
+  assert.equal(h.text(), "Bạn chưa học kỹ năng này!");
   h.m.handle(h.ws, 768, mixBody(1, 53008));
   h.m.handle(h.ws, 768, mixBody(2, 52002));
   assert.deepEqual(mix(), [53008, 52002, 0, 0]);
@@ -403,5 +427,42 @@ test("a cast of the learned chưởng carries its tổ hợp skills through the 
       const a = hit(plain), b = hit(kim);
       assert.ok(b > a, `Kim Cang ${b} > plain ${a}`);
     } finally { plain.g.effects.close(); kim.g.effects.close(); }
+  } finally { s.g.effects.close(); }
+});
+
+// S211 entry: i32 id · u16 level · u8 slot · u16 mpCost · u32 · u32 · u32 (after u8 party · u8 ·
+// i32 mp · i32 maxMp · u8 count).
+function mpCosts(b) {
+  const out = {};
+  let o = 1 + 1 + 4 + 4 + 1;
+  for (let n = b[10]; n > 0; n--, o += 4 + 2 + 1 + 2 + 12) out[b.readInt32BE(o)] = b.readUInt16BE(o + 7);
+  return out;
+}
+
+test("the chưởng's MP cost is the client's round(10 + depValue × level / 10), in S211 and in the charge", () => {
+  const skills = require("../data/skills.json");
+  const formula = (id, lv) => Math.round(10 + (skills.find((d) => d.id === id).depValue * lv) / 10);
+  assert.equal(formula(88001, 6), 16);
+  assert.equal(formula(88001, 11), 21);
+  assert.equal(formula(88002, 12), 106);
+  assert.equal(formula(88002, 17), 146);
+  assert.equal(formula(88003, 18), 1054);
+  const s = game({ known: { 88003: { level: 18, slot: 1 }, 50000: { level: 1, slot: 0 } }, gl18: { grade: 18, lucky: 0, mix: [0, 0, 0, 0] } });
+  try {
+    s.g.state(s.ws);
+    const costs = mpCosts(s.packets.filter((p) => p.id === 211).at(-1).b);
+    assert.equal(costs[88003], 1054, "tooltip");
+    assert.equal(costs[50000], 0);
+    const cast = Buffer.alloc(8); cast.writeInt32BE(88003); cast.writeUInt32BE(500001, 4);
+    const combat = s.ws.role.combat;
+    combat.mp = 1053; combat.mpAt = Date.now();
+    const hp = s.dummy.actor.hp;
+    s.g.handle(s.ws, 200, cast);
+    assert.equal(s.dummy.actor.hp, hp, "too little MP: no hit");
+    assert.equal(combat.mp, 1053, "nothing charged");
+    combat.mp = 5000; combat.mpAt = Date.now();
+    s.g.handle(s.ws, 200, cast);
+    assert.ok(s.dummy.actor.hp < hp, "the chưởng hits");
+    assert.equal(combat.mp, 5000 - 1054, "charged what the tooltip shows");
   } finally { s.g.effects.close(); }
 });

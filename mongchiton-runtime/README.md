@@ -235,6 +235,11 @@ Tắt game server và sao lưu file state trước khi nạp.
 
 ## Changelog
 
+**2026-12-11: Giáng Long Thập Bát Chưởng texts and MP cost**
+- **Original texts only** (`gameplay/gl18.cjs`): every server notice of the tab is now the original wording. The level gate is the client's own `Bi[]` text with no trailing period. `a.skip`/`a.already` come from chunk-TT4VHDC7. The rest (max thức, not enough copper, not enough Bí Kíp, the two tổ hợp refusals) come from the Võ Lâm Chi Mệnh notice table, because the Mộng Chí Tôn client defines no text for them. A success now sends notice-table 1920 `Lĩnh ngộ [<thức>] Thành công!`. A closed mix slot, which the page never sends, gets no invented text, only S772. Sources are listed per string in `docs/PROTOCOL-DOC-CO.md`.
+- **Item shortage** (`kungfu-common.cjs take()`, shared with Dịch Cân Kinh, whose text was invented too) is notice-table 68 `Số lượng [<item>] của bạn không đủ`.
+- **MP cost of chưởng 88001-88003** follows the client's tooltip formula `round(10 + depValue × level / 10)` (chunk-YK442HTZ `ut`) in both S211 and the charge: 16..21, 106..146 and 1054 instead of a flat 10.
+
 **2026-12-11: small bugs and movement**
 - **Walking is bounds-only again** (user decision): C3/C10061 are checked against the scene bounds only, like the earlier working server, and normal walking is never answered with an S107 reposition (that caused rubber-banding). The move-speed guard and the walk-guard terrain check are kept with their tests but off; `MOVE_SPEED_GUARD=1` / `WALK_GUARD=1` turn them on (`docs/PROTOCOL-MOVE-SPEED.md`).
 - **Packet sizes fixed against the client writers:** C6 fallback attack (u32 + u16, 6 B) no longer disconnects; C704 Thiên sinh is 6 B, C710 Khảm ngọc 12 B (`i16 slot, i32 equipId, i16 gem bag slot, i32 gemId`), C717 Thăng cấp 10 B (`i32 itemId, i16 slot, i32 material`), so opening those panels no longer closes the socket; C843 Rút TPoint is 9 B; C2041 accepts the 5-byte free-fly variant. A sweep of every fixed and variable client send through `validate()` + the gameplay handlers found one more bug: C2123 (view a stall) re-read its owner id per role and disconnected once there were two roles.

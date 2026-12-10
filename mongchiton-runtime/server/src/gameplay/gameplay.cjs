@@ -8,6 +8,14 @@ const DUMMY_MAX_HP = 2_000_000_000;
 const { passiveStats, drainAmount, level: skillLevel } = require("../combat/skill-stats.cjs");
 const combatPower = require("./combat-power.cjs");
 const byId = new Map(definitions.map((d) => [d.id, d]));
+// MP cost of the Giáng Long chưởng tiers (88001-88003, gl18.cjs), which have no skill-runtime
+// rule: the original client's tooltip formula, chunk-YK442HTZ `ut` = round(10 + res.depValue *
+// level / 10) (the client uses it when the server's mpCost is 0). The chưởng's level is the thức
+// count, so 16..21 (88001), 106..146 (88002), 1054 (88003). S211 sends it and a cast charges it,
+// so the tooltip and the deduction agree. null for every other skill.
+const CHUONG = new Set(require("./gl18.cjs").rows.map((v) => v.skill).filter(Boolean));
+const chuongMp = (id, level) =>
+  CHUONG.has(id) ? Math.round(10 + ((byId.get(id)?.depValue || 0) * (level || 0)) / 10) : null;
 module.exports = function gameplay({ send, clients, save, world, collision, roles = () => [...clients].map(p=>p.role).filter(Boolean), scenes = new Map(), transfer, landing = () => null, trainingDummy = !scenes.size, createRole = null }) {
   const dummies = new Map();
   // Monsters are kept per world place: the scene ID, or a private dungeon copy (instances.cjs).
@@ -521,7 +529,7 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
         w.i32(+id)
           .u16(k.level)
           .u8(k.slot)
-          .u16(+id === 50000 ? 0 : (runtime.rule(+id)?.parameters.mp_cost || 10))
+          .u16(+id === 50000 ? 0 : (chuongMp(+id, k.level) ?? (runtime.rule(+id)?.parameters.mp_cost || 10)))
           .u32(timing.cooldown(r,byId.get(+id)||{id:+id}))
           .u32(Math.max(0, (ws.role.combat.cooldowns?.[id] || 0) - Date.now()))
           .u32(timing.cooldown(r,byId.get(+id)||{id:+id}));
@@ -727,7 +735,7 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
         now < (ws.role.combat.cooldowns?.[skill] || 0)
       )
         return true;
-      const cost = skill === 50000 ? 0 : 10;
+      const cost = skill === 50000 ? 0 : (chuongMp(skill, r.known?.[skill]?.level) ?? 10);
       if (mana(ws) < cost) {
         notice(ws, "Không đủ nội lực.");
         return true;

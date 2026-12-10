@@ -153,6 +153,10 @@ Twelve rows, `id` 1..12 (`Vi Đà Hiến Chử` … `Điếu Vĩ Thế`). The pa
 `luckyMax` (100 → 5000), and the cơ duyên bar against `props.dckJiyuanMax` (4000).
 
 - Gate `props.dckRequiredLevel` (61). No quest requirement. Learning past the next thức is refused.
+- Without enough Dịch Cân Đơn the refusal is `Số lượng [Dịch Cân Đơn] của bạn không đủ`. The client
+  defines no item-shortage text, so this is Võ Lâm Chi Mệnh notice-table id 68 (shared
+  `kungfu-common.cjs take()`, as for Giáng Long). The tab's other refusal texts are still local
+  wording and have not been checked against an original yet.
 - Normal attempt: spends the row's items on success and failure. Chance
   `min(10000, rateShow + lucky)` per ten-thousand, and a full bar (`lucky >= luckyMax`) is sure,
   as in Độc Cô. A failure adds `kungfu-rules.json dck.luckyPerFail` (100) chúc phúc, capped.
@@ -196,8 +200,35 @@ Nineteen rows, `grade` 0..18, `show` 1..18 (rows 17 and 18 both show 18). Read f
 
 Implemented:
 
-- Gate `props.gl18RequiredLevel` (70). No quest requirement. Refusal texts are the page's own
-  ("Không thể lĩnh ngộ vượt cấp thức này").
+- Gate `props.gl18RequiredLevel` (70). No quest requirement.
+- Player-visible texts (notice 112) are the original wording, byte for byte. The Mộng Chí Tôn
+  client is used where it defines the string. It has no server-notice table, so the remaining
+  strings come from the closest original source, the Võ Lâm Chi Mệnh notice table
+  (`resolved-data/volamcm-licensed/raw/bdb3a6e6/assets/notice-table.json`, cited by id):
+
+  | Case | Text | Source |
+  | --- | --- | --- |
+  | Under level 70 | `Xin lỗi, chỉ có người chơi trên cấp 70 mới có thể luyện Giáng Long Thập Bát Chưởng` (no trailing period) | main.js `Bi[]` gl18 `low` |
+  | All 18 thức learned * | `Giáng Long Thập Bát Chưởng đạt cấp cao nhất!` | notice-table 1917 (= 2057) |
+  | `show` past the next thức * | `Không thể lĩnh ngộ vượt cấp thức này` | chunk-TT4VHDC7 `a.skip` |
+  | `show` already learned * | `Đã lĩnh ngộ thức này` | chunk-TT4VHDC7 `a.already` |
+  | Not enough copper | `Không đủ đồng` | notice-table 1671 (= 1676) |
+  | Not enough Bí Kíp | `Số lượng [Bí Kíp Giáng Long] của bạn không đủ` | notice-table 68 (`kungfu-common.cjs take()`, shared with Dịch Cân Kinh) |
+  | Success | `Lĩnh ngộ [<thức name>] Thành công!` | notice-table 1920 |
+  | Mix: skill not in `special.mixSkills` | `Không thể kéo vào: Kỹ năng này không thể kết hợp với Giáng Long Thập Bát Chưởng` | notice-table 1919 |
+  | Mix: skill not learned | `Bạn chưa học kỹ năng này!` | notice-table 2493 |
+  | Mix: slot not open * | none, S772 only | no original text exists |
+
+  \* Backstops. The page checks these cases itself (`openLearn` shows `a.skip`/`a.already` and
+  never opens the drawer at 18; `mixOpen(p)` gates every Mix send). Its learn button always sends
+  `rows[grade].show`, so only a stale or forged packet reaches them. A failed attempt sends no
+  notice: the page floats its own "Chúc phúc +N" from the Result's `lucky`.
+- MP cost of the chưởng (88001-88003): these tiers have no skill-runtime rule. S211 `mpCost` and
+  the amount a cast charges (`gameplay.cjs` `chuongMp`) both use the original client's tooltip
+  formula, chunk-YK442HTZ `ut`: `round(10 + res.depValue × level / 10)`. The client uses it when
+  the server sends 0. `depValue` is 10/80/580 (`server/data/skills.json`) and level is the thức
+  count, so the cost is 16..21 (88001), 106..146 (88002) and 1054 (88003). Other skills without
+  a rule still show and charge the old flat 10.
 - An attempt spends the items and the copper whatever the outcome; chance and the full-bar rule
   as above. A failure adds `ceil(luckyMax × kungfu-rules.json gl18.luckyPerFailRatio)` (0.1), so
   ten failures at most — the table names no step for this tab.
