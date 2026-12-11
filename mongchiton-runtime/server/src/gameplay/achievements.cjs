@@ -42,7 +42,7 @@ const SAME = 1, LAST = 2, PENDING = 1, MAILED = 2;
 // docs/PROTOCOL-THANH-TUU.md). Each returns the current numeric progress toward `count`; completion is
 // value >= count; booleans return 0/1 against a count of 1. A childKind absent from this map is INERT —
 // always 0, never auto-completes — which is how rows needing counters the engine does not track yet
-// (first-kill tutorials, escort/treasure/anqi/siege counts, equipment-set bonuses, mount bone tiers)
+// (first-kill tutorials, escort/treasure/siege counts, equipment-set bonuses, mount bone tiers)
 // stay dormant. Those are still obtainable by the admin "grant achievement" action.
 const equipped = r => (r.equipment?.slots || r.equip?.slots || r.inventory?.slots || []).filter(it => it && it.slot !== undefined);
 const maxStars = r => equipped(r).reduce(
@@ -63,12 +63,16 @@ const CONDITIONS = {
   // kind 2 — level & cultivation.
   30: (r) => r.level || 1,                                           // cấp nhân vật
   32: (r) => (r.meridian?.process || []).filter((id, i) => id === (i + 1) * 100 + 1).length, // số mạch thông
+  // kind 4 — ám khí kills, counted by gameplay.cjs anqiProc / the ám khí damage-over-time
+  // (5135 "Dùng ám khí tiêu diệt 500 con quái", 5137 "Dùng ám khí đánh bại 50 người chơi").
+  61: (r) => r.weapon?.hidden?.kills || 0,                           // quái bị ám khí hạ
+  62: (r) => r.weapon?.hidden?.pvpKills || 0,                        // người chơi bị ám khí hạ
   // kind 3 — equipment strengthening (max stars on an equipped piece).
   33: (r) => maxStars(r),                                            // cường hóa vũ khí/trang bị (sao)
   34: (r) => maxStars(r),
   // Everything else (first-time tutorials 5/6/7/9/11/13/14; escort 16; dungeons 17/18/19/29/69/70;
   // formations 25; treasure 15; jumps 20/21; mounts 22/23/24/45–55/71–74; sets 35/38/41; gems 42/43;
-  // reroll 36/37; combine 39/40; kungfu tier 31; true-dragon 65; PvP/war 56/57/58/59/60/61/62/66/67)
+  // reroll 36/37; combine 39/40; kungfu tier 31; true-dragon 65; PvP/war 56/57/58/59/60/66/67)
   // is INERT until the engine tracks that counter — obtainable via the admin grant.
 };
 

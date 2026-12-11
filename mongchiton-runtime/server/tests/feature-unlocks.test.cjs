@@ -1,5 +1,6 @@
-// Quest-gated features are reported open (gameplay/unlocks.cjs, weapon.cjs) and the serve-time
-// client patches (client-patches.cjs). See docs/FEATURE-UNLOCKS.md.
+// The S1190 feature list (gameplay/unlocks.cjs), the Trưởng Lão quest gates that came back (508 Ám khí,
+// 509 Cung, 510 Đan điền) and the serve-time client patch layer (client-patches.cjs), which is now
+// empty so the client shows its original text. See docs/FEATURE-UNLOCKS.md.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -24,7 +25,7 @@ function setup(level) {
   const sent = [];
   const send = (ws, id, fn) => { const w = new Writer(); fn(w); sent.push({ id, b: w.bytes() }); };
   const weapon = Weapon({ send, save() {}, inventory: { snapshot() {}, grant: () => true } });
-  const unlocks = Unlocks({ send, weapon });
+  const unlocks = Unlocks({ send });
   const ws = { ready: true, role: { id: 1, name: 'Thử', level } };
   return { sent, weapon, unlocks, ws, last: (id) => sent.filter((p) => p.id === id).at(-1) };
 }
@@ -39,50 +40,72 @@ test('login reports every quest-gated feature open in S1190', () => {
   for (const id of [1, 105, 107, 2099, 2221, 3004, 3005]) assert.equal(map.has(id), false, 'feature ' + id);
 });
 
-test('the first ám khí and bow come with level 14 and 60, without any quest', () => {
-  const env = setup(13);
+test('levels alone grant nothing: ám khí and the first bow are quest rewards (508 / 509)', () => {
+  const env = setup(80);
   env.unlocks.login(env.ws);
-  assert.equal(env.ws.role.weapon.hidden.id, 0, 'below 14 the level gate holds');
-  assert.equal(env.last(781), undefined, 'nothing granted, nothing re-sent');
-  env.ws.role.level = 14;
-  env.unlocks.tick(env.ws);
-  assert.equal(env.ws.role.weapon.hidden.id, 1);
-  assert.equal(env.last(781).b[0], 1, 'S781 have = 1, so the client opens the Binh khí tab');
-  assert.equal(env.ws.role.weapon.bow.id, 0);
-  const before = env.sent.length;
-  env.unlocks.tick(env.ws);
-  assert.equal(env.sent.length, before, 'same level: no repeat');
-  env.ws.role.level = 60;
-  env.unlocks.tick(env.ws);
-  assert.equal(env.ws.role.weapon.bow.id, 1);
+  env.weapon.login(env.ws);
+  assert.equal(env.ws.role.weapon.hidden.id, 0, 'level 80 without quest 508: no ám khí');
+  assert.equal(env.ws.role.weapon.bow.id, 0, 'level 80 without quest 509: no bow');
+  assert.equal(env.last(781).b[0], 0, 'S781 have = 0: the tab shows the client\'s own anqiTip');
+  assert.equal(env.weapon.questDone(env.ws, 508), true);
+  assert.equal(env.last(781).b[0], 1, 'S781 have = 1 opens the Binh khí tab');
+  assert.equal(env.weapon.questDone(env.ws, 509), true);
   assert.equal(env.last(785).b.readInt32BE(0), 1, 'S785 bow id > 0 opens the Cung tab');
 });
 
-test('an owned weapon is never reset by the unlock', () => {
+test('an owned weapon is never reset by the quest reward', () => {
   const env = setup(80);
   env.weapon.grant(env.ws.role, 'hidden', 9);
   env.weapon.grant(env.ws.role, 'bow', 5);
-  assert.equal(env.weapon.unlock(env.ws.role), false);
+  assert.equal(env.weapon.questDone(env.ws, 508), false);
+  assert.equal(env.weapon.questDone(env.ws, 509), false);
   assert.equal(env.ws.role.weapon.hidden.id, 9);
   assert.equal(env.ws.role.weapon.bow.id, 5);
 });
 
-test('every client patch matches its mirrored file exactly once', () => {
-  assert.ok(PATCHES.length > 0);
-  for (const p of PATCHES) {
-    const text = mirror(p.file);
-    assert.equal(count(text, p.find), 1, p.id + ' find');
-    assert.equal(count(text, p.replace), 0, p.id + ' replace already present');
-  }
+// The original strings the removed patches used to replace; the mirror still carries their call sites.
+const ORIGINAL_SITES = [
+  ['v/7c1bebf98598/src/chunk-X7RXBXQZ.js', "'anqiTip':d(0x424)"],
+  ['v/7c1bebf98598/src/chunk-X7RXBXQZ.js', "'bowTip':d(0x3b8)"],
+  ['v/7c1bebf98598/src/chunk-X7RXBXQZ.js', "'viewNone':d(0x490)"],
+  ['v/7c1bebf98598/src/chunk-3LTENEVM.js', ',e=c(0x1f4),'],
+  ['v/7c1bebf98598/src/main.js', "'text':()=>b(0x2c83)"],
+];
+// The same sites in the readable client (client-readable/, served by default): the original texts.
+const READABLE_SITES = [
+  ['v/7c1bebf98598/src/chunk-X7RXBXQZ.js', 'anqiTip: "Hoàn thành nhiệm vụ phụ tuyến cấp 14 có thể nhận được Ám khí"'],
+  ['v/7c1bebf98598/src/chunk-X7RXBXQZ.js', 'bowTip: "Hoàn thành nhiệm vụ phụ tuyến cấp 60 có thể nhận được Cung tên"'],
+  ['v/7c1bebf98598/src/chunk-X7RXBXQZ.js', 'viewNone: "Đối phương chưa hoàn thành nhiệm vụ phụ tuyến cấp 14, không thể xem"'],
+  ['v/7c1bebf98598/src/chunk-3LTENEVM.js', 'e = "Hoàn thành nhiệm vụ phụ tuyến cấp 65 có thể tu luyện cấp kế tiếp"'],
+  ['v/7c1bebf98598/src/main.js', '"Đan điền: mở sau nhiệm vụ của Trưởng Lão ở Tương Dương;\\nnâng cấp tầng để tăng thuộc tính."'],
+];
+const readable = (file) => fsSync.readFileSync(path.join(__dirname, '../../client-readable', file), 'utf8');
+
+test('the patch list is empty, so every client file is served as mirrored', () => {
+  assert.deepEqual(PATCHES, []);
   const patcher = createPatcher({ enabled: true, warn: () => assert.fail('no warning expected') });
-  for (const file of patcher.files) {
-    const own = PATCHES.filter((p) => p.file === file);
-    const r = patcher.apply(file, mirror(file));
-    assert.deepEqual(r.applied, own.map((p) => p.id));
-    assert.match(r.etag, /^"vlcm-[0-9a-f]{20}"$/);
-    for (const p of own) assert.equal(count(r.text, p.replace), 1, p.id);
-    assert.equal(patcher.apply(file, mirror(file)), r, 'second call is served from the cache');
+  assert.deepEqual(patcher.files, []);
+  for (const [file, site] of ORIGINAL_SITES) {
+    const text = mirror(file);
+    assert.equal(count(text, site), 1, site);
+    assert.deepEqual(patcher.apply(file, text), { text, applied: [], etag: null }, file);
   }
+  for (const [file, site] of READABLE_SITES) {
+    const text = readable(file);
+    assert.equal(count(text, site), 1, site);
+    assert.deepEqual(patcher.apply(file, text, 'readable'), { text, applied: [], etag: null }, file);
+  }
+});
+
+test('a patch can target one form of a file (readable or obfuscated)', () => {
+  const patches = [
+    { id: 'r', file: 'a.js', find: '"x"', replace: '"y"', variant: 'readable' },
+    { id: 'o', file: 'a.js', find: 'c(0x1)', replace: '"y"', variant: 'original' },
+  ];
+  const patcher = createPatcher({ enabled: true, patches, warn: () => assert.fail('no warning expected') });
+  assert.deepEqual(patcher.apply('a.js', 'f("x")', 'readable').applied, ['r']);
+  assert.deepEqual(patcher.apply('a.js', 'f(c(0x1))', 'original').applied, ['o']);
+  assert.throws(() => createPatcher({ patches: [{ id: 'v', file: 'a.js', find: 'a', replace: 'b', variant: 'other' }] }), /unknown variant/);
 });
 
 test('a patch that stops matching falls back to the unpatched file with one warning', () => {
@@ -112,7 +135,7 @@ test('CLIENT_PATCHES=0 disables the layer', () => {
   try {
     const patcher = createPatcher();
     assert.equal(patcher.enabled, false);
-    const file = PATCHES[0].file, text = mirror(file);
+    const file = ORIGINAL_SITES[0][0], text = mirror(file);
     assert.deepEqual(patcher.apply(file, text), { text, applied: [], etag: null });
   } finally {
     if (env === undefined) delete process.env.CLIENT_PATCHES; else process.env.CLIENT_PATCHES = env;
@@ -124,7 +147,7 @@ function frame(id, body) { const b = Buffer.alloc(6 + body.length); b.writeUInt1
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn) { for (let i = 0; i < 300; i++) { const v = fn(); if (v) return v; await delay(10); } throw Error('timed out'); }
 
-test('a real server reports the features at login and serves the mirror plus only the patches', { timeout: 60000 }, async () => {
+test('a real server reports the features at login and serves the mirrored client unchanged', { timeout: 60000 }, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mct-unlocks-'));
   const kids = [], sockets = [];
   const serve = async (port, extra) => {
@@ -154,23 +177,20 @@ test('a real server reports the features at login and serves the mirror plus onl
     const map = readFeatures(features.subarray(6));
     for (const id of Unlocks.OPEN) assert.equal(map.get(id)?.open, 1, 'feature ' + id);
     const s781 = await until(() => messages.find((b) => b.readInt32BE(2) === 781));
-    assert.equal(s781[6], 0, 'level 1: the level-14 gate still holds');
+    assert.equal(s781[6], 0, 'a new character owns no ám khí until quest 508');
 
-    // Served files: patched ones differ from the unpatched serve only by the replacements.
+    // The files the old patches touched are now served exactly as with the layer off, and still carry
+    // the original call sites (anqiTip, bowTip, viewNone, the Đan điền tip and guide step).
     const get = (port, file, headers) => fetch(`http://127.0.0.1:${port}/cdn/${file}`, { headers });
-    for (const file of new Set(PATCHES.map((p) => p.file))) {
-      const patchedRes = await get(41711, file), plainRes = await get(41712, file);
-      const patched = await patchedRes.text(), plain = await plainRes.text();
-      const own = PATCHES.filter((p) => p.file === file);
-      for (const p of own) { assert.equal(count(plain, p.find), 1, p.id); assert.equal(count(patched, p.replace), 1, p.id); }
-      let reverted = patched;
-      for (const p of own) reverted = reverted.replace(p.replace, () => p.find);
-      assert.equal(reverted, plain, file + ' differs only by its patches');
-      assert.equal(patchedRes.headers.get('cache-control'), 'no-cache');
-      const etag = patchedRes.headers.get('etag');
-      assert.match(etag, /^"vlcm-/);
-      assert.equal((await get(41711, file, { 'If-None-Match': etag })).status, 304);
-      assert.equal(plainRes.headers.get('etag'), null, 'CLIENT_PATCHES=0 serves the plain file');
+    // Both serve the readable client (the default), whose ETag covers the served bytes.
+    for (const file of new Set(READABLE_SITES.map(([f]) => f))) {
+      const onRes = await get(41711, file), offRes = await get(41712, file);
+      const on = await onRes.text(), off = await offRes.text();
+      assert.equal(on, off, file + ' is not patched');
+      assert.equal(on, readable(file), file + ' is served as generated');
+      for (const [f, site] of READABLE_SITES) if (f === file) assert.equal(count(on, site), 1, site);
+      assert.match(onRes.headers.get('etag'), /^"vlcm-r-[0-9a-f]{20}"$/);
+      assert.equal(onRes.headers.get('etag'), offRes.headers.get('etag'), 'same bytes, same ETag');
     }
     // An unpatched file is identical on both servers.
     const other = 'v/7c1bebf98598/src/chunk-BL6TMPPL.js';

@@ -23,6 +23,9 @@ const vanBaoState = require('../gameplay/van-bao.cjs');
 // Mirrored-build features read out of this client's chunks.
 const biguanState = require('../gameplay/biguan.cjs');
 const voiceState = require('../gameplay/voice.cjs');
+// Ám khí / cung (quest 508 / 509 in-game) and the Đan Điền quest gate (quest 510).
+const weaponState = require('../gameplay/weapon.cjs');
+const dantianState = require('../gameplay/dantian.cjs');
 const partyChangeRules = require('../../data/party-change.json');
 const kungfuTable = require('../../../resolved-data/client-data/kungfu.json');
 const itemBuffRules = require('../gameplay/item-buffs.cjs');
@@ -30,7 +33,7 @@ const { definitions: titleDefinitions } = require('../gameplay/titles.cjs');
 const { loadCatalog: loadAchievementCatalog } = require('../gameplay/achievements.cjs');
 const skills = require('../../data/skills.json');
 const mountModels = require('../../data/mount-models.json');
-const { itemDefinitions } = require('../gameplay/inventory.cjs');
+const { itemDefinitions, presetTail, fits, bodyPosition } = require('../gameplay/inventory.cjs');
 const equipUpgrade = require('../gameplay/equip-upgrade.cjs');
 const { makeVip, maxMeridian, growMount, learnable, grantable, SKILL_GROUPS, VIP_GEAR } = require('./vip.cjs');
 
@@ -64,7 +67,9 @@ const mountSet = vipSet(p => p >= CHAR_SLOTS && p <= MOUNT_SLOT_MAX);
 // Wearable sets the catalog actually contains, each derived from it rather than listed by hand, so
 // new definitions join their set on their own. One piece per slot: when a set offers several for the
 // same slot, the strongest wins.
-const wearable = d => d.kind === 2 && d.position >= 1 && d.position < CHAR_SLOTS;
+// Character body gear (positions 1-19, inventory.cjs bodyPosition). Bows and Động Tiêu also sit in 19 but
+// are the weapon panel's items (equip-upgrade wearable() leaves them out), so no set wears them.
+const wearable = d => d.kind === 2 && bodyPosition(d.position) && equipUpgrade.wearable({ id: d.id });
 const power = d => (d.attack || 0) + (d.defence || 0) + (d.hp || 0) + (d.crit || 0) + (d.dodge || 0);
 function bySlot(rows) {
   const best = new Map();
@@ -74,13 +79,29 @@ function bySlot(rows) {
   for (const d of rows) { const prev = best.get(d.position); if (!prev || power(d) > power(prev)) best.set(d.position, d); }
   return [...best.values()].sort((a, b) => a.position - b.position);
 }
+// Danh vọng gear: exactly the character pieces the prestige shop sells (client-data/prestige.json,
+// cấp 40). Its mount pieces 121301-124301 sit in 21-24 and belong to the mount tab.
+const prestigeIds = new Set(require('../../../resolved-data/client-data/prestige.json').shop.map(row => row.item));
+// The base gear tiers (positions 1-12: weapon, second weapon, clothes, wrists, belt, shoes, hat,
+// necklace, ring, bracelet, amulet, cloak; ids 1PP T S x). Weapons and clothes are sect-bound, so a tier
+// set is picked per character with the client's own wear rule (inventory.cjs fits) on its sect/gender.
+const TIERS = [1, 20, 40, 60, 80, 100, 120];
+// The id spells the slot and the tier: 1 PP T xx, e.g. 101511 = position 01, tier 5 (cấp 80).
+const tierPieces = tier => itemDefinitions.filter(d => wearable(d) && d.position <= 12 && d.limitGrade === tier &&
+  Math.floor(d.id / 1000) === 100 + d.position && Math.floor(d.id / 100) % 10 === TIERS.indexOf(tier) + 1);
 const GEAR_SETS = [
   { key: 'vip', name: 'Chí Tôn', pick: () => charSet },
-  // Danh vọng gear: the prestige shop's rows, which the capture marks as cấp 40.
-  { key: 'prestige', name: 'Danh vọng (cấp 40)', pick: defs => bySlot(defs.filter(d => wearable(d) && d.limitGrade === 40)) },
+  { key: 'prestige', name: 'Danh vọng (cấp 40)', pick: defs => bySlot(defs.filter(d => wearable(d) && prestigeIds.has(d.id))) },
   // Ngọc bội cưới: wedding.json's jades are the only definitions in slots 15 and 16.
   { key: 'jade', name: 'Ngọc bội phu thê', pick: defs => bySlot(defs.filter(d => d.kind === 2 && [15, 16].includes(d.position))) },
   { key: 'starter', name: 'Tân thủ (local)', pick: defs => bySlot(defs.filter(d => wearable(d) && /\(local\)$/.test(d.name))) },
+  // A tier the catalog has no pieces for (no publisher layer) is left out.
+  ...TIERS.filter(tier => tierPieces(tier).length).map(tier => {
+    const pieces = tierPieces(tier);
+    // `rows` (the catalog summary) is the set as a Thiếu Lâm (party 1) character sees it.
+    const forRole = r => bySlot(pieces.filter(d => fits(d, { level: Infinity, party: r.party || 0, sex: r.sex || 0 })));
+    return { key: `tier-${tier}`, name: `Trang bị cấp ${tier} (theo phái)`, pick: () => forRole({ party: 1 }), forRole };
+  }),
 ];
 const gearSets = new Map(GEAR_SETS.map(s => [s.key, { ...s, rows: s.pick(itemDefinitions) }]));
 
@@ -337,14 +358,14 @@ function addItem(r, b, { grant }) {
   const d = itemById.get(int(b.itemId, 1, 2 ** 31 - 1, 'Mã vật phẩm'));
   if (!d) throw new AdminError('Không có vật phẩm này trong danh mục.');
   if (b.equip) {
-    if (d.kind !== 2 || !(d.position >= 1 && d.position < 21)) throw new AdminError(`${d.name} không phải trang bị nhân vật, không mặc trực tiếp được.`);
+    if (!wearable(d)) throw new AdminError(`${d.name} không phải trang bị nhân vật, không mặc trực tiếp được.`);
     const old = r.inventory.slots.find(it => it.slot === d.position);
     if (old) {
       const slot = freeSlot(r);
       if (slot === null) throw new AdminError('Túi đầy, không còn chỗ cho trang bị đang mặc.');
       old.slot = slot;
     }
-    r.inventory.slots.push({ slot: d.position, id: d.id, count: 1 });
+    r.inventory.slots.push({ slot: d.position, id: d.id, count: 1, ...presetTail(d) });
     return `Đã mặc ${d.name}${old ? `; ${itemName(old.id)} chuyển vào túi` : ''}.`;
   }
   const count = int(b.count ?? 1, 1, MAX_COUNT, 'Số lượng');
@@ -397,7 +418,8 @@ function setSkills(r, b) {
   return `${s.name} → cấp ${level}.`;
 }
 
-// Wears the whole Chí Tôn set across the 14 character slots, or strips every worn piece into the bag.
+// Wears a whole set (default: Chí Tôn across the 14 character slots; a tier set is picked for the
+// character's own sect), or strips every worn piece into the bag. Admin override: the level is not checked.
 function charGear(r, b) {
   const inv = r.inventory;
   if (b.clear) {
@@ -409,14 +431,16 @@ function charGear(r, b) {
   }
   const set = gearSets.get(b.set === undefined ? 'vip' : String(b.set));
   if (!set) throw new AdminError('Không có bộ trang bị này.');
-  if (!set.rows.length) throw new AdminError(`Bộ ${set.name} chưa có trang bị nào trong danh mục.`);
-  const pending = set.rows.filter(g => inv.slots.find(it => it.slot === g.position)?.id !== g.id);
+  const rows = set.forRole ? set.forRole(r) : set.rows;
+  if (!rows.length) throw new AdminError(`Bộ ${set.name} chưa có trang bị nào trong danh mục.`);
+  const pending = rows.filter(g => inv.slots.find(it => it.slot === g.position)?.id !== g.id);
   needRoom(r, pending.filter(g => inv.slots.some(it => it.slot === g.position)).length);
   let worn = 0, moved = 0;
   for (const g of pending) {
     const old = inv.slots.find(it => it.slot === g.position);
     if (old) { toBag(r, old); moved++; }
-    inv.slots.push({ slot: g.position, id: g.id, count: 1 });
+    // Same fresh instance a purchase makes: the definition's preset forge state comes along.
+    inv.slots.push({ slot: g.position, id: g.id, count: 1, ...presetTail(g) });
     worn++;
   }
   if (!worn) throw new AdminError(`Nhân vật đã mặc đủ bộ ${set.name}.`);
@@ -874,8 +898,66 @@ function voice(r, b) {
   return `Chặn thoại: ${v.muted.length} người. Dùng { clearMutes: true } để xóa.`;
 }
 
+// Binh khí and Đan Điền: what quests 508 (ám khí), 509 (cung) and 510 (Đan Điền) hand out in-game,
+// granted or taken back directly. A grant never touches questDone, so a character who later hands the
+// quest in keeps the admin's weapon (questReward leaves an owned weapon alone) and a removal after the
+// quest is not overruled at the next login.
+function weapon(r, b) {
+  const s = weaponState.init(r);
+  const hiddenRows = weaponState.table.hidden, bowRows = weaponState.table.bow;
+  if (b.kind === 'hidden') {
+    const h = s.hidden;
+    if (b.id === 0) {
+      Object.assign(h, { id: 0, progress: 0, luck: 0, use: false, attr: false, unsealed: false });
+      return 'Đã gỡ Ám khí.';
+    }
+    const id = b.id === undefined ? h.id || 1 : int(b.id, 1, hiddenRows.length, 'Bậc ám khí');
+    const row = hiddenRows.find(v => v.id === id);
+    // Validate everything before touching the role, so a refused edit changes nothing.
+    const progress = b.progress === undefined ? undefined : int(b.progress, 0, row.mastery, 'Độ thuần thục');
+    const luck = b.luck === undefined ? undefined : int(b.luck, 0, row.upMaxCnt * weaponState.hidden.LUCK_STEP, 'Điểm may mắn');
+    if (b.unsealed === true && row.grade < 7) throw new AdminError('Giải phong cần ám khí từ phẩm 7.');
+    if (id !== h.id) weaponState.grant(r, 'hidden', id);
+    if (progress !== undefined) h.progress = progress;
+    if (luck !== undefined) h.luck = luck;
+    for (const key of ['use', 'attr', 'unsealed']) if (typeof b[key] === 'boolean') h[key] = b[key];
+    if (row.grade < 7) h.unsealed = false;
+    weaponState.init(r); // clamps progress and carries a full bar over, like training in-game
+    const now = hiddenRows.find(v => v.id === h.id);
+    return `Ám khí → ${now.name} (bậc ${now.id}/${hiddenRows.length}, phẩm ${now.grade}), thuần thục ${h.progress}/${now.mastery}${h.use ? ', đang dùng' : ''}.`;
+  }
+  if (b.kind === 'bow') {
+    if (b.id === 0) { Object.assign(s.bow, { id: 0, use: false, lucky: 0 }); return 'Đã gỡ Cung.'; }
+    const id = int(b.id, 1, bowRows.length, 'Bậc cung');
+    if (id !== s.bow.id) weaponState.grant(r, 'bow', id);
+    return `Cung → ${bowRows.find(v => v.id === id).name} (bậc ${id}/${bowRows.length}).`;
+  }
+  if (b.kind === 'dantian') {
+    if (typeof b.unlocked !== 'boolean') throw new AdminError('Cần chọn mở hoặc khóa Đan Điền.');
+    dantianState.init(r).unlocked = b.unlocked;
+    return b.unlocked ? 'Đã mở Đan Điền.' : 'Đã khóa Đan Điền (cấp đã luyện được giữ nguyên).';
+  }
+  throw new AdminError('Loại binh khí không hợp lệ.');
+}
+function weaponSummary(r) {
+  const s = weaponState.init(r), d = dantianState.init(r);
+  const hRow = weaponState.table.hidden.find(v => v.id === s.hidden.id), bRow = weaponState.table.bow.find(v => v.id === s.bow.id);
+  return {
+    hidden: {
+      id: s.hidden.id, name: hRow?.name || '', grade: hRow?.grade || 0, max: weaponState.table.hidden.length,
+      progress: s.hidden.progress, mastery: hRow?.mastery || 0, luck: s.hidden.luck,
+      luckMax: (hRow?.upMaxCnt || 0) * weaponState.hidden.LUCK_STEP,
+      use: s.hidden.use === true, attr: s.hidden.attr === true, unsealed: s.hidden.unsealed === true,
+      questDone: s.hidden.questDone === true, quest: weaponState.QUEST.hidden,
+    },
+    bow: { id: s.bow.id, name: bRow?.name || '', max: weaponState.table.bow.length, questDone: s.bow.questDone === true, quest: weaponState.QUEST.bow },
+    dantian: { unlocked: d.unlocked, level: d.level, questDone: d.questDone === true, quest: dantianState.QUEST },
+  };
+}
+
 const ACTIONS = {
   basic: { run: basic, live: true },
+  weapon: { run: weapon, live: true },
   biguan: { run: biguan, live: true },
   voice: { run: voice, live: true },
   sect: { run: sect, live: true },
@@ -917,6 +999,6 @@ const ACTIONS = {
 };
 
 module.exports = {
-  ACTIONS, AdminError, int, MONEY_MAX, MAX_COUNT, TRAINING_STANCES, upgradeItems, kungfuSummary, amuletSummary,
+  ACTIONS, AdminError, int, MONEY_MAX, MAX_COUNT, TRAINING_STANCES, upgradeItems, kungfuSummary, amuletSummary, weaponSummary,
   POINT_NAMES, HEAD_MIN, HEAD_MAX, GUILD_RANKS, taskDefinitions, gearSets,
 };

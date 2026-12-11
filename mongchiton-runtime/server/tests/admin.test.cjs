@@ -625,3 +625,37 @@ test('admin task: completeAll marks every quest done; completeChain walks the pr
   assert.ok(r2.tasks.completed[chained.id], 'the target is completed');
   assert.ok(r2.tasks.completed[chained.premise], 'its premise is completed too');
 });
+
+test('admin weapon: grant, edit and take back ám khí, cung and the Đan Điền gate', () => {
+  const { weaponSummary } = require('../src/admin/actions.cjs');
+  const r = role();
+  assert.deepEqual([weaponSummary(r).hidden.id, weaponSummary(r).bow.id, weaponSummary(r).dantian.unlocked], [0, 0, false]);
+  // First grant: bậc 1, switched on like the quest reward.
+  assert.match(run('weapon', r, { kind: 'hidden' }), /Kim Tiền Tiêu/);
+  assert.deepEqual([r.weapon.hidden.id, r.weapon.hidden.use], [1, true]);
+  // Edits are validated before anything changes.
+  assert.throws(() => run('weapon', r, { kind: 'hidden', id: 29 }), AdminError);
+  assert.throws(() => run('weapon', r, { kind: 'hidden', id: 3, luck: 9999 }), /May mắn|may mắn/);
+  assert.throws(() => run('weapon', r, { kind: 'hidden', id: 3, unsealed: true }), /phẩm 7/);
+  assert.equal(r.weapon.hidden.id, 1, 'refused edits leave the role alone');
+  run('weapon', r, { kind: 'hidden', id: 28, progress: 1200, use: false, attr: true, unsealed: true });
+  assert.deepEqual([r.weapon.hidden.id, r.weapon.hidden.progress, r.weapon.hidden.use, r.weapon.hidden.attr, r.weapon.hidden.unsealed], [28, 1200, false, true, true]);
+  assert.equal(weaponSummary(r).hidden.name, 'Khổng Tước Linh');
+  run('weapon', r, { kind: 'hidden', id: 0 });
+  assert.deepEqual([r.weapon.hidden.id, r.weapon.hidden.attr, r.weapon.hidden.unsealed], [0, false, false]);
+  // A grant does not mark quest 508 handled, so the quest still pays out after a removal.
+  assert.equal(r.weapon.hidden.questDone, undefined);
+
+  run('weapon', r, { kind: 'bow', id: 8 });
+  assert.equal(r.weapon.bow.id, 8);
+  assert.throws(() => run('weapon', r, { kind: 'bow', id: 9 }), AdminError);
+  run('weapon', r, { kind: 'bow', id: 0 });
+  assert.equal(r.weapon.bow.id, 0);
+
+  assert.throws(() => run('weapon', r, { kind: 'dantian' }), AdminError);
+  run('weapon', r, { kind: 'dantian', unlocked: true });
+  assert.equal(r.dantian.unlocked, true);
+  run('weapon', r, { kind: 'dantian', unlocked: false });
+  assert.equal(r.dantian.unlocked, false);
+  assert.throws(() => run('weapon', r, { kind: 'xiao' }), /không hợp lệ/);
+});

@@ -1,0 +1,8 @@
+{
+ "source": "Read-only C1663 DefAsk capture of the original game, answered with S240 Defs (+ S1442 DefMore), made by the operator with their own account (server/scripts/capture-item-defs.browser.js) and imported by server/scripts/import-item-defs.cjs. Every row is the original server's own definition. Precedence in the catalog: captured > publisher > project (docs/ITEM-STATS-CAPTURE.md). Empty until the first capture is imported.",
+ "format": "mct-item-defs/1",
+ "build": "",
+ "capturedAt": "",
+ "importedAt": "",
+ "items": []
+}

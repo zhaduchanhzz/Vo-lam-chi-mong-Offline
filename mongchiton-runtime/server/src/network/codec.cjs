@@ -77,7 +77,10 @@ function validate(id, b) {
   const rankSizes = {570:4,571:0,572:4,576:0,577:5,578:1,500:4,502:0,503:4,504:5,505:4,506:1,507:0};
   if (rankSizes[id] !== undefined && b.length !== rankSizes[id]) throw Error("packet length");
   if (id === 501 && (b.length < 10 || b.readUInt16BE(8) + 10 !== b.length || b.length > 266)) throw Error("ranking search length");
-  if ((id === 2040 || id === 2041) && b.length !== 4) throw Error("packet length");
+  // World fly: FlyAsk 2040 is i32 scene. Fly 2041 is i32 scene, plus u8 1 when main.js answers an
+  // S2060 whose status is Free (the auto:bay path); the plain confirm sends only the i32.
+  if (id === 2040 && b.length !== 4) throw Error("packet length");
+  if (id === 2041 && b.length !== 4 && b.length !== 5) throw Error("packet length");
   // Attack 6: the client's fallback attack sends u32 id + u16 0 (6 bytes); older callers send just the id.
   if (id === 6 && b.length !== 4 && b.length !== 6) throw Error("packet length");
   const sizes = {801:1,819:10,2:4,3:5,200:8,201:5,370:0,371:16,372:16,1200:1,1201:5,10051:4};
@@ -140,4 +143,12 @@ function validate(id, b) {
     for (let i = 0; i < b[4]; i++) if (((b[5 + (i >> 1)] >> (i % 2 ? 0 : 4)) & 15) > 7) throw Error("direction");
   }
 }
-module.exports = { Writer, frames, validate };
+// A malformed client packet, as opposed to a bug in a handler. validate() and frames() throw these, and
+// handlers throw the same "... length" / "direction" errors on purpose when a body does not match the
+// client's writer; a short body read past its end raises Node's buffer range errors. Only these close
+// the socket (1002). Any other handler exception is logged and the packet is dropped (app.cjs).
+const PROTOCOL_ERROR = /length|direction|frame header|binary required|^auto (start|values|config values)$|^vanbao op$/;
+function isProtocolError(e) {
+  return !!e && (e.code === "ERR_OUT_OF_RANGE" || e.code === "ERR_BUFFER_OUT_OF_BOUNDS" || PROTOCOL_ERROR.test(String(e.message)));
+}
+module.exports = { Writer, frames, validate, isProtocolError };

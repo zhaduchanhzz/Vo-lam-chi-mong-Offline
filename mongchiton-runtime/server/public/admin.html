@@ -352,7 +352,7 @@ function itemsTab(r) {
   fill();
   return h('div', {},
     h('div', { class: 'card' }, h('h2', { text: 'Mặc nguyên bộ' }),
-      h('p', { class: 'muted', text: 'Mỗi bộ lấy ra từ chính danh mục vật phẩm, một món cho mỗi ô, trùng ô thì chọn món mạnh hơn — nên trang bị mới thêm vào danh mục sẽ tự vào bộ của nó. Món đang mặc ở cùng ô chuyển vào túi, nên túi cần đủ ô trống.' }),
+      h('p', { class: 'muted', text: 'Mỗi bộ lấy ra từ chính danh mục vật phẩm, một món cho mỗi ô, trùng ô thì chọn món mạnh hơn — nên trang bị mới thêm vào danh mục sẽ tự vào bộ của nó. Bộ "Trang bị cấp N (theo phái)" là 12 món cơ bản (ô 1–12) cấp đó, vũ khí và y phục chọn theo môn phái của nhân vật (số ô hiển thị theo Thiếu Lâm). Món đang mặc ở cùng ô chuyển vào túi, nên túi cần đủ ô trống.' }),
       h('div', { class: 'row' }, catalog.gearSets.map(s =>
         h('button', {
           type: 'button', class: s.key === 'vip' ? 'primary' : '', disabled: !s.slots,
@@ -500,6 +500,38 @@ function kungfuCard(r) {
     h('p', { class: 'muted', text: 'Số thức quyết định thuộc tính cộng thêm và kỹ năng nhận được (Dịch Cân Hoạt Huyết từ thức 6 Dịch Cân Kinh; Giáng Long Thập Bát Chưởng từ thức 6, đổi cấp ở thức 12 và 18). Chúc phúc bị giới hạn theo thanh của thức kế tiếp. Cấp yêu cầu vẫn áp dụng khi người chơi tự lĩnh ngộ.' }));
 }
 
+// Binh khí và Đan Điền (role.weapon / role.dantian): in-game they come from the Trưởng Lão quests
+// 508 (ám khí, cấp 14), 509 (cung, cấp 60) and 510 (Đan Điền); the admin grants or takes them directly.
+function weaponCard(r) {
+  const w = r.weapon, hid = w.hidden;
+  const num = (value, min, max) => h('input', { type: 'number', class: 'small', value: String(value), min: String(min), max: String(max) });
+  const hiddenId = num(hid.id || 1, 1, hid.max), progress = num(hid.progress, 0, hid.mastery || 5000), luck = num(hid.luck, 0, hid.luckMax || 0);
+  const flag = (checked, label) => { const el = h('input', { type: 'checkbox', checked }); return [el, h('label', {}, el, ' ' + label)]; };
+  const [use, useLabel] = flag(hid.use, 'Đang dùng'), [attr, attrLabel] = flag(hid.attr, 'Thuộc tính'), [unsealed, unsealedLabel] = flag(hid.unsealed, 'Giải phong (phẩm 7)');
+  const bowId = num(w.bow.id || 1, 1, w.bow.max);
+  const quest = (done, id) => done ? `đã xử lý nhiệm vụ ${id}` : `chưa xong nhiệm vụ ${id}`;
+  return h('div', { class: 'card' }, h('h2', { text: 'Binh khí và Đan Điền' }),
+    h('div', { class: 'stats' },
+      stat('Ám khí', hid.id ? `${hid.name} (bậc ${hid.id}/${hid.max}, phẩm ${hid.grade})` : 'Chưa có'),
+      stat('Thuần thục', hid.id ? `${fmt(hid.progress)} / ${fmt(hid.mastery)}` : '—'),
+      stat('Cung', w.bow.id ? `${w.bow.name} (bậc ${w.bow.id}/${w.bow.max})` : 'Chưa có'),
+      stat('Đan Điền', w.dantian.unlocked ? `Đã mở (cấp ${w.dantian.level})` : 'Đang khóa')),
+    h('div', { class: 'row' }, h('b', { text: 'Ám khí' }), h('span', { text: `Bậc (1–${hid.max})` }), hiddenId,
+      h('span', { text: 'Thuần thục' }), progress, h('span', { text: `May mắn (tối đa ${hid.luckMax})` }), luck, useLabel, attrLabel, unsealedLabel,
+      h('button', { type: 'button', class: 'primary', text: hid.id ? 'Lưu' : 'Trao ám khí', onclick: () => act('weapon', {
+        kind: 'hidden', id: Number(hiddenId.value), progress: Number(progress.value), luck: Number(luck.value),
+        use: use.checked, attr: attr.checked, unsealed: unsealed.checked,
+      }) }),
+      h('button', { type: 'button', class: 'danger', text: 'Gỡ', disabled: !hid.id, onclick: () => act('weapon', { kind: 'hidden', id: 0 }, `Gỡ ám khí của ${r.name}?`) })),
+    h('div', { class: 'row' }, h('b', { text: 'Cung' }), h('span', { text: `Bậc (1–${w.bow.max})` }), bowId,
+      h('button', { type: 'button', class: 'primary', text: w.bow.id ? 'Lưu' : 'Trao cung', onclick: () => act('weapon', { kind: 'bow', id: Number(bowId.value) }) }),
+      h('button', { type: 'button', class: 'danger', text: 'Gỡ', disabled: !w.bow.id, onclick: () => act('weapon', { kind: 'bow', id: 0 }, `Gỡ cung của ${r.name}?`) })),
+    h('div', { class: 'row' }, h('b', { text: 'Đan Điền' }),
+      h('button', { type: 'button', class: w.dantian.unlocked ? 'danger' : 'primary', text: w.dantian.unlocked ? 'Khóa Đan Điền' : 'Mở Đan Điền',
+        onclick: () => act('weapon', { kind: 'dantian', unlocked: !w.dantian.unlocked }) })),
+    h('p', { class: 'muted', text: `Trong game: ám khí từ nhiệm vụ ${hid.quest} của Trưởng Lão (cấp 14, ${quest(hid.questDone, hid.quest)}), cung từ nhiệm vụ ${w.bow.quest} (cấp 60, ${quest(w.bow.questDone, w.bow.quest)}), Đan Điền mở sau nhiệm vụ ${w.dantian.quest} của Trưởng Lão ở Tương Dương (${quest(w.dantian.questDone, w.dantian.quest)}). Trao ở đây không đánh dấu nhiệm vụ; nhân vật đã có binh khí thì nộp nhiệm vụ cũng giữ nguyên.` }));
+}
+
 function extraTab(r) {
   const stance = h('select', {}, [h('option', { value: '0', text: 'Chưa luyện', selected: !r.training.stance }),
     ...catalog.trainingStances.map(n => h('option', { value: String(n), text: `Thức ${n}`, selected: n === r.training.stance }))]);
@@ -562,10 +594,9 @@ function extraTab(r) {
         h('button', { type: 'button', text: 'Gia hạn 30 ngày', onclick: () => act('seals', { days: 30 }) }),
         h('button', { type: 'button', class: 'danger', text: 'Gỡ cả hai', onclick: () => act('seals', { days: 0 }) })),
       !r.seals.learned ? h('p', { class: 'muted', text: 'Hiệu ứng Lăng Ba chỉ hiện khi nhân vật đã học kỹ năng Lăng Ba Vi Bộ (nhóm Khác).' }) : null),
-    h('div', { class: 'card' }, h('h2', { text: 'Binh khí và Chiến hồn' }),
-      h('p', { class: 'muted', text: 'Hai hệ thống này server local chưa chạy, nên chưa có thao tác quản trị: sửa gì ở đây cũng không hiện trong game.' }),
-      h('p', { class: 'muted', text: 'Binh khí (Ám khí, Cung và tên, Ống Tiêu) đã có sẵn dữ liệu gốc trong resolved-data/client-data/weapon.json: 28 bậc ám khí, 8 bậc cung, 18 loại tên, 28 bậc ống tiêu kèm kỹ năng và nguyên liệu. Chỉ còn thiếu module server (trạng thái trên nhân vật và các gói tin) là làm được.' }),
-      h('p', { class: 'muted', text: 'Chiến hồn thì client có hẳn module m-chien-hon và bộ giao diện riêng, nhưng resolved-data chưa có bảng dữ liệu chiến hồn nào, nên cần bắt dữ liệu từ server gốc trước.' })),
+    weaponCard(r),
+    h('div', { class: 'card' }, h('h2', { text: 'Chiến hồn' }),
+      h('p', { class: 'muted', text: 'Client có hẳn module m-chien-hon và bộ giao diện riêng, nhưng resolved-data chưa có bảng dữ liệu chiến hồn nào, nên cần bắt dữ liệu từ server gốc trước. Server local chưa chạy hệ thống này.' })),
     h('div', { class: 'card' }, h('h2', { text: 'Gói VIP' }),
       h('p', { class: 'muted', text: 'Cấp tối đa, toàn bộ kỹ năng phái/Giang Hồ/khác ở cấp tối đa, kinh mạch đầy đủ, bộ trang bị VIP (trang bị đang mặc chuyển vào túi), túi 10 trang, 5 thú cưỡi tối đa kèm trang bị thú, danh hiệu Võ Lâm Chí Tôn, tiền và vật phẩm tiêu hao.' }),
       h('button', { type: 'button', class: 'primary', text: 'Trao gói VIP', onclick: () => act('vip', {}, `Trao gói VIP cho ${r.name}? Thao tác này ghi đè cấp, tiền, kinh mạch và trang bị đang mặc.`) })));

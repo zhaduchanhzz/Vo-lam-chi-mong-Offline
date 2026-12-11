@@ -53,24 +53,53 @@ const coreDefs=itemAssets.merge([...base,...systemItems.filter(d=>!taken.has(d.i
 // are NOT overridden — otherwise the publisher's buyPrice:0 on the guild token (1209) would make a
 // guild impossible to found. When the layer is absent (a fresh clone) the project catalog is used as-is.
 const publisher=require('../data/publisher.cjs');
+// Optional CAPTURED layer (docs/ITEM-STATS-CAPTURE.md): S240 definitions the operator captured read-only
+// from the original server with their own account. It sits above the publisher: captured > publisher >
+// the project's own definitions.
+const captured=require('../data/captured-items.cjs');
 const localIds=new Set(localDefs.map(d=>d.id));
-const defs=(()=>{
-  if(!publisher.present) return coreDefs;
-  const byId=new Map(coreDefs.map(d=>[d.id,d]));
-  for(const [id,pdef] of publisher.catalog){
-    if(localIds.has(id)) continue;
+// The publisher's goods.json carries 0 in every stat column and no optMax for all of its 4492 rows (its
+// dump was zeroed), and 0/'' for some icons/models/descs. A zero or empty there is "not supplied", never
+// a real value, so it must not wipe what the project already holds from a capture or a client table
+// (e.g. 114801 Hậu Nghệ Thần Cung attack 24546 / icon 7234, 60800 Thất Tịch Đối Bội attack 2500).
+const KEEP_WHEN_EMPTY=['attack','defence','crit','dodge','hp','mp','sp','attackSpeed','moveSpeed','icon','iconBig','model','desc','optMax'];
+const isEmpty=v=>v==null||v===0||v===''||(Array.isArray(v)&&v.every(x=>!x));
+// Builds the served catalog from the project's own definitions plus the optional layers. Pure, so the
+// tests can feed it small catalogs. `asset(id)` gives the item-assets visuals for an id the project lacks.
+function layerCatalog(core,{publisherCatalog=new Map(),capturedCatalog=new Map(),localIds:local=new Set(),asset=()=>null}={}){
+  const byId=new Map(core.map(d=>[d.id,d]));
+  const fillVisuals=out=>{const a=asset(out.id);if(a){if(out.quality==null&&a.quality!=null)out.quality=a.quality;if(out.look==null&&a.look)out.look=a.look;if(out.ground==null&&a.ground)out.ground=a.ground;}};
+  for(const [id,pdef] of publisherCatalog){
+    if(local.has(id)) continue;
     const cur=byId.get(id);
     const out=cur?{...cur,...pdef}:{...pdef};
     if(cur){
+      for(const k of KEEP_WHEN_EMPTY) if(isEmpty(pdef[k])&&!isEmpty(cur[k])) out[k]=cur[k];
       // A drug behaviour the project assigned (drugType/drugValue) is a LOCAL rule layered on a captured
       // item — e.g. 2007 Lệnh Ân Sư grants exp via mentor.cjs, which the publisher's S240 dump marks as
       // drugType 0 (not a generic potion). Keep the project's behaviour so those systems still work.
       if(cur.drugType){out.drugType=cur.drugType;out.drugValue=cur.drugValue;}
-    }else{const a=itemAssets.asset(id);if(a){if(out.quality==null&&a.quality!=null)out.quality=a.quality;if(out.look==null&&a.look)out.look=a.look;if(out.ground==null&&a.ground)out.ground=a.ground;}}
+    }else fillVisuals(out);
+    byId.set(id,out);
+  }
+  // Captured rows are the original server's own S240 answer, so their zeros are real (an item with no
+  // defence really has 0) and they win field by field. Two guards only: an icon/model of 0 would draw
+  // nothing, so a known one is kept, and the project's LOCAL drug behaviour stays (as above).
+  for(const [id,cdef] of capturedCatalog){
+    if(local.has(id)) continue;
+    const cur=byId.get(id);
+    const out=cur?{...cur,...cdef}:{...cdef};
+    if(cur){
+      for(const k of ['icon','iconBig','model']) if(!cdef[k]&&cur[k]) out[k]=cur[k];
+      if(!cdef.desc&&cur.desc) out.desc=cur.desc;
+      if(cur.drugType){out.drugType=cur.drugType;out.drugValue=cur.drugValue;}
+    }else fillVisuals(out);
     byId.set(id,out);
   }
   return [...byId.values()];
-})();
+}
+const defs=!publisher.present&&!captured.present?coreDefs:layerCatalog(coreDefs,{
+  publisherCatalog:publisher.present?publisher.catalog:new Map(),capturedCatalog:captured.catalog,localIds,asset:id=>itemAssets.asset(id)});
 const defById=new Map(defs.map(d=>[d.id,d]));
 // The wire frame length is u16-capped (app.cjs send), so the full 4000+ catalog cannot ride one S240.
 // The client merges defs by id (chunk-LTSCT4IL) and lazily asks for the rest with C1663 (DefAsk),
@@ -88,6 +117,18 @@ function presetTail(d){
   if(d.presetInnate)t.innate=d.presetInnate|0;
   return t;
 }
+// The client's own "can this role wear it" rule, Ut() in chunk-JDZN5XQZ (it greys out unfit gear but
+// still sends C261): too high a limitGrade fails; a sect-bound piece (party > 0) needs the same sect,
+// and a role without a sect falls back to at(): parties 1, 2, 6, 7, 8 are wearable when sex !== 1.
+const MALE_PARTIES=new Set([1,2,6,7,8]);
+function fits(d,role){
+  if((d.limitGrade||0)>(role.level||1)) return false;
+  if(!(d.party>0)) return true;
+  return (role.party||0)>0?d.party===role.party:MALE_PARTIES.has(d.party)===(role.sex!==1);
+}
+// Character body positions (client et[]: 1-12 base gear, 13 特殊, 14 神器, 15/16 玉佩, 17 游龙之刃,
+// 18 轩辕剑, 19 弓). 0 is "not equipment" and 20 has no slot; 21-24 are mount gear (mountGear()).
+const bodyPosition=p=>Number.isInteger(p)&&p>=1&&p<=19;
 // Variable-length instance tail (chunk-LTSCT4IL `I`): dur, innate, stars[], opts[], durMax, gems[],
 // cvFlags, cvVal, ascend. Byte-identical to the previous fixed tail for an item with no upgrades, and
 // the one place stars/opts/gems/innate/ascend reach the wire so the equip-upgrade systems show up
@@ -100,7 +141,7 @@ function writeInstanceTail(w,it){
   const gems=Array.isArray(it.gems)?it.gems:[];w.u8(gems.length);for(const g of gems)w.i32(g.id||0).u8((g.type||0)&0xff).i32(g.val||0);
   w.u8((it.cvType||0)&0x3f).u8(it.cvVal||0).u8(it.ascend||0);
 }
-module.exports = function inventory({ send, save, stats, mana, self, sheet, useBuff, useMount, transfer, resources, look, publisherShops }) {
+module.exports = function inventory({ send, save, stats, mana, self, sheet, useBuff, useMount, useWeapon, transfer, resources, look, publisherShops }) {
   const valid = (r, slot) => Number.isInteger(slot) && slot >= 100 && slot < 100 + r.inventory.pages * 30;
   // Ids the local catalog once used and later had to give back to the originals. Each bump remaps
   // what a saved character is carrying, or the item silently becomes whatever now owns that id.
@@ -164,10 +205,12 @@ module.exports = function inventory({ send, save, stats, mana, self, sheet, useB
     });
   }
   function bonuses(r) {
-    const result={atk:0,def:0,hp:0,weaponAtk:0,armorDef:0};
+    // Base stats of the worn pieces. crit/dodge/mp/sp were always on the definition (S240) but only
+    // matter now that real base stats reach the catalog (captured layer, docs/ITEM-STATS-CAPTURE.md).
+    const result={atk:0,def:0,hp:0,crit:0,dodge:0,mp:0,sp:0,weaponAtk:0,armorDef:0};
     for(const it of r.inventory.slots.filter(it=>it.slot<100)) {
       const d=defById.get(it.id);
-      if(d?.position===it.slot) {result.atk+=d.attack||0;result.def+=d.defence||0;result.hp+=d.hp||0;if(d.position===1)result.weaponAtk+=d.attack||0;else result.armorDef+=d.defence||0;}
+      if(d?.position===it.slot) {result.atk+=d.attack||0;result.def+=d.defence||0;result.hp+=d.hp||0;result.crit+=d.crit||0;result.dodge+=d.dodge||0;result.mp+=d.mp||0;result.sp+=d.sp||0;if(d.position===1)result.weaponAtk+=d.attack||0;else result.armorDef+=d.defence||0;}
     }
     return result;
   }
@@ -200,7 +243,8 @@ module.exports = function inventory({ send, save, stats, mana, self, sheet, useB
     send(ws,855,w=>{w.u8(tab).u32(Math.max(1,Math.ceil((Date.parse(limitStateDay(ws.role))+86400000-7*3600000-Date.now())/1000))).u16(rows.length);for(const row of rows)w.i32(row.id).i32(mallLimits.get(row.id)).i32(purchases[row.id]||0);});
   }
   function mall(ws,id,b) {
-    const sizes={840:5,841:8,842:5,843:4,844:0};
+    // 843 Withdraw is i32 amount, u8 kind, i32 0 (chunk-GGPOOTDX.js withdraw(), the Rút TPoint panel).
+    const sizes={840:5,841:8,842:5,843:9,844:0};
     if(b.length!==sizes[id])throw Error('mall packet length');
     if(id===843) { send(ws,112,w=>w.u8(1).str('TPoint local dùng thử, không hỗ trợ rút/nạp tiền thật.'));return true; }
     if(id===844){send(ws,854,w=>w.f64(0).f64(0).u8(0).i32(0));return true;}
@@ -352,7 +396,18 @@ module.exports = function inventory({ send, save, stats, mana, self, sheet, useB
     const empty=()=>{for(let s=100;s<100+inv.pages*30;s++) if(!slots.some(it=>it.slot===s)) return s; return null;};
     if(id===261 && item) {
       const d=defById.get(item.id);
-      if(b[2]===1 && valid(r,slot) && d?.kind===2 && d.position<21 && (r.level||1)>=1) {
+      // Bows (114101-114801) and Động Tiêu (118101-118701) are kind 2 / position 19 in the original's
+      // S240, so the client's activate() sends C261 equip for them. They are the weapon panel's items:
+      // using one grants or upgrades the bow/flute (weapon.use), exactly like C260, and it is never worn.
+      if(b[2]===1 && valid(r,slot) && useWeapon?.(ws,item)) {
+        inv.slots=inv.slots.filter(it=>it.count>0);save();snapshot(ws);return true;
+      }
+      if(b[2]===1 && valid(r,slot) && d?.kind===2 && bodyPosition(d.position)) {
+        // Level: notice-table 508 (volamcm-licensed, the closest original source; the Mộng Chí Tôn
+        // client defines no refusal text, it only greys the piece out). Sect/gender: refused silently,
+        // because no original text exists for it.
+        if((d.limitGrade||0)>(r.level||1)){notice('Trang bị này chỉ dùng cho cấp '+d.limitGrade+' trở lên.');return true;}
+        if(!fits(d,r)) return true;
         const old=slots.find(it=>it.slot===d.position);
         if(old)old.slot=slot;item.slot=d.position;
         save();snapshot(ws);body(ws);self(ws);sheet(ws);if(d.look||defById.get(old?.id)?.look)look?.(ws);return true;
@@ -379,7 +434,9 @@ module.exports = function inventory({ send, save, stats, mana, self, sheet, useB
       item.count-=count;slots.push({...item,slot:target,count});
     } else if(id===261) {
       let target=b.readInt16BE(3);
-      if(b[2]!==2) { notice('Vật phẩm này không phải trang bị.'); return true; }
+      // notice-table 351 (volamcm-licensed, closest original source). Mount gear (21-24) goes through
+      // the mount panel (mountGear), so a C261 equip of it is dropped without a notice.
+      if(b[2]!==2) { const d=defById.get(item.id); if(!(d?.kind===2&&d.position>=21)) notice('Vật phẩm này không phải trang bị'); return true; }
       if(target===0) target=empty();
       if(!valid(r,target)||target===slot) return true;
       const other=slots.find(it=>it.slot===target);
@@ -457,3 +514,10 @@ module.exports.itemDefinitions=defs;
 module.exports.coreDefinitions=coreDefs;
 // Exported so equip-upgrade.cjs and its tests can read/emit the same variable-length instance record.
 module.exports.writeInstanceTail=writeInstanceTail;
+// The catalog layering (captured > publisher > project), the client's wear rule and the preset forge
+// state of a fresh instance, shared with the admin panel and the tests.
+module.exports.layerCatalog=layerCatalog;
+module.exports.fits=fits;
+module.exports.bodyPosition=bodyPosition;
+module.exports.presetTail=presetTail;
+module.exports.qualityOf=qualityOf;

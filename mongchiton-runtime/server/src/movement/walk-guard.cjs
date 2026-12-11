@@ -1,4 +1,6 @@
 // Server-side check of the player's own steps (C3 Stop, C10061 Walk) against the scene's VMAP.
+// The full guard is OFF by default since 2026-12-11; app.cjs builds it only with WALK_GUARD=1 or
+// MOVE_SPEED_GUARD=1. The default is createTerrainGuard below (wall steps only, WALK_TERRAIN=0 = bounds only).
 //
 // What a legit client sends (chunk-RULH24N7.js, decoded):
 //   - Walk 10061 (`ti`): i16 x, i16 y of the route tile the chunk starts on, u8 n (≤ 120), n 4-bit directions
@@ -85,4 +87,43 @@ function createWalkGuard({ collision, send, speedGuard }) {
   }
   return { walk, stop, correct };
 }
-module.exports = { createWalkGuard, canStep, route };
+
+// Default walking check since 2026-12-11 (WALK_TERRAIN=0 turns it off): terrain only. Every step must
+// pass the client's own canStep, so a character can never end up on a wall tile; the start tile is not
+// tied to the server position and there is no rate check, so the client's own routes are never answered
+// with S107 (its A* and key-walk only emit canStep steps). A route that walks into a wall is cut at the
+// last good tile: the server moves there, observers get the cut route, and the walker gets one S107 to
+// that tile. A start or Stop tile that is solid is refused (S107 to the server position) unless it is the
+// tile the server already has the player on (a spawn or landing tile may itself be solid).
+function createTerrainGuard({ collision, send }) {
+  const correct = (ws, x, y) => send(ws, 107, w => w.u32(ws.role.id).i16(x).i16(y).u8(8));
+  const here = (ws, x, y) => ws.role.x === x && ws.role.y === y;
+  function walk(ws, b) {
+    const grid = collision?.maps?.get(ws.role.scene), tiles = route(b), n = tiles.length - 1;
+    if (!grid) return { x: tiles[n][0], y: tiles[n][1] };
+    const [sx, sy] = tiles[0];
+    if (grid.solid(sx, sy) && !here(ws, sx, sy)) { correct(ws, ws.role.x, ws.role.y); return null; }
+    let k = 0;
+    while (k < n && canStep(grid, tiles[k][0], tiles[k][1], tiles[k + 1][0], tiles[k + 1][1])) k++;
+    const [x, y] = tiles[k];
+    if (k === n) return { x, y };
+    correct(ws, x, y);
+    // Observers get only the steps that were taken (same Walk layout: header, k nibbles, drunk byte).
+    const body = Buffer.alloc(5 + Math.ceil(k / 2) + 1);
+    b.copy(body, 0, 0, 4); body[4] = k;
+    for (let i = 0; i < k; i++) {
+      const d = (b[5 + (i >> 1)] >> (i % 2 ? 0 : 4)) & 15;
+      body[5 + (i >> 1)] |= i % 2 ? d : d << 4;
+    }
+    body[body.length - 1] = b[5 + Math.ceil(n / 2)] || 0;
+    return { x, y, n: k, body, cut: true };
+  }
+  function stop(ws, x, y) {
+    const grid = collision?.maps?.get(ws.role.scene);
+    if (!grid || !grid.solid(x, y) || here(ws, x, y)) return true;
+    correct(ws, ws.role.x, ws.role.y);
+    return false;
+  }
+  return { walk, stop, correct };
+}
+module.exports = { createWalkGuard, createTerrainGuard, canStep, route };

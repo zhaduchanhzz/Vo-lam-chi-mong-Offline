@@ -52,20 +52,28 @@ OrangeMake 9168, OrangeReset 9169
 Bodies (from the store class in `main.js`; every member is a fixed size `codec.validate()` enforces):
 
 - **C 700 Info**: `u8 op · i16 slot · i32 extra` (7 bytes)
-- **C 701/703/704/710/711/717** (and every other *start*): `i16 slot · i32 material · u8 extra` (7 bytes)
+- **C 701/703/711** (`start()` / `gemRemove()`): `i16 slot · i32 material|equipId · u8 extra` (7 bytes)
+- **C 704 Innate** (`innate()`): `i16 slot · i32 itemId` (6 bytes)
+- **C 710 GemInlay** (`gemInlay()`): `i16 slot · i32 equipItemId · i16 gemBagSlot · i32 gemItemId` (12 bytes)
+- **C 717 Ascend** (`ascend()`): `i32 itemId · i16 slot · i32 material` (10 bytes; the slot comes second)
+
+Correction 2026-12-11: an earlier version of this page (and of the server) gave 704/710/717 the 7-byte
+`start()` layout, so opening Thiên sinh, Khảm ngọc or Thăng cấp closed the socket. The three writers
+above were re-read from the store class in both the readable and the obfuscated `main.js` of build
+7c1bebf98598 (decoded with `server/scripts/decode-chunk.cjs`).
 - **C 708 Agree**: `u8 op · i16 slot · u8 yes` (4 bytes)
 - **S 720 Info**: `u8 op · i16 slot · i32 itemId · i32 rate · i32 cost · i32 material · i32 count · i32 reward · i32 extra`
 - **S 721 Bar**: `u8 op · i32 ms`
 - **S 722 Result**: `u8 op · u8 ok · i16 slot`
 - **S 723 Confirm**: `u8 op · i16 slot · old · fresh`, where each list is `u8 n · n × (u8 type · i32 val · i32 max)`
 
-For gems the panel passes a socket in the `u8 extra` byte: `m-da-quy` calls
-`store.gemRemove(slot, itemId, socketIndex)` over a loop of six socket cells, and the inlay callback
-hands the equip store the chosen gem. So **C710 GemInlay** = `i16 slot · i32 gemItemId · u8 socket`
-and **C711 GemRemove** = `i16 slot · i32 equipItemId · u8 socket`.
+For gem removal the panel passes a socket in the `u8 extra` byte: `m-da-quy` calls
+`store.gemRemove(slot, itemId, socketIndex)` over a loop of six socket cells, so **C711 GemRemove** =
+`i16 slot · i32 equipItemId · u8 socket`. Inlay is `store.gemInlay(this.slot, this.itemId, bagSlot,
+gem.id)` (main.js `inlay()`): the bag slot the gem was dragged from and the gem's item id.
 
-`codec.cjs` already lists 700/707/708 (Đồ Đằng). This change adds 701/703/704/710/711/717 (all 7
-bytes) as `equipUpgradeSizes` (`equip-upgrade.cjs` `module.exports.packets.sizes`).
+`codec.cjs` already lists 700/707/708 (Đồ Đằng). This change adds 701/703/711 (7), 704 (6), 710 (12)
+and 717 (10) as `equipUpgradeSizes` (`equip-upgrade.cjs` `module.exports.packets.sizes`).
 
 ## Item instance record — the `I` reader (chunk-LTSCT4IL)
 
@@ -132,7 +140,7 @@ so none of this is dormant-for-the-mirror code.
    **S722** + S720.
 4. **C704 Innate** / **C717 Ascend**: like strengthen but raise the `innate` / `ascend` byte; a failure
    keeps the level (no drop).
-5. **C710 GemInlay** `i16 slot · i32 gemId · u8 socket` → consume one gem from the bag, append
+5. **C710 GemInlay** `i16 slot · i32 equipId · i16 gemBagSlot · i32 gemId` → consume one gem from the bag, append
    `{id,type,val}` to `gems` (next free socket), **S722** `ok 1` (free, 100%, per the captured panel
    text "Khảm/ Tách đá quý không mất đồng và Chân khí"). **C711 GemRemove** `i16 slot · i32 equipId ·
    u8 socket` → drop that socket, return the gem to the bag.
@@ -157,6 +165,12 @@ level rises too**.
 | đồng | 2 000 | 48 000 | 330 000 | 1 300 000 |
 | Đá Thăng Cấp (1004) | 1 | 4 | 12 | 27 |
 | +atk this step (weapon) | 4 | 13 | 38 | 80 |
+
+**Stat gain of Cường hóa follows the item's base stats.** When the definition has any base stat > 0,
+each positive stat gains `trunc(base × level × 0.291)`: the client tooltip's own formula (chunk-JDZN5XQZ
+`$t`), so what the tooltip shows is what combat uses. The `atkInc`/`defInc`/`hpInc` rows above apply only
+to a definition whose base stats are all 0 (no capture yet), by slot: weapons (1-2) attack, clothing
+(3-6) defence, every piece HP. Real base stats come from the captured layer, docs/ITEM-STATS-CAPTURE.md.
 
 Failure scheme: below `safeLevel 6` a failure keeps the level; from +6 up a failure drops one level,
 unless a **Hồn Phù (1006)** is held, which is consumed to hold the level. **Đá May Mắn (1011)** raises
@@ -184,6 +198,39 @@ catalog and are substituted (named in the data file):
 Everything else (Đá Thăng Cấp 1004, Đá May Mắn 1011, Hồn Phù 1006, Đá Dưỡng Thiên 1021, gems
 6101-6106) is a real catalog id.
 
+## Trang bị tổ hợp — S1214 Sets (`gameplay/equip-sets.cjs`)
+
+The character panel's star badge (chunk-E7IVD3HZ) lists "[Danh sách trang bị tổ hợp tự động kích hoạt]".
+The client owns the five texts and their parameters; the server sends only the counts in **S1214**
+(chunk-EPVNXJQC `Sets = 0x4be`, reader `O()`: `u8 n, n × u8 count`). An effect shows "[Đã mở rộng]" at
+`g = 12`, otherwise "[Chưa mở rộng  Tiến độ $0/12]" (two spaces, verbatim).
+
+| # | client text (verbatim) | params `[$0,$1,$2]` | counted as (INFERRED) | effect once 12 |
+|---|---|---|---|---|
+| 0 | Hiệu quả trang bị cùng cấp | 12, 5, 5 | largest group of worn pieces sharing one `limitGrade` | Né tránh +5%, thể lực tối đa +5% |
+| 1 | Hiệu quả bộ trang bị Tím | 12, 5, 5 | pieces whose instance colour byte is ≥ 4 (tooltip scale: 4 = #9933fa purple, 5/6 gold) | Bạo kích +5%, Sinh lực +5% |
+| 2 | Hiệu quả trang bị đầy sao | 12, 5, 5 | Cường hóa level = strengthen `maxLevel` (15) | Tấn công +5%, Phòng thủ +5% |
+| 3 | Hiệu quả trang bị khảm đầy　 | 12, 5, 5 | 5 gems named "(loại N)" with N ≥ 5 | nội lực tối đa +5% |
+| 4 | Hiệu quả trang bị đầy thiên sinh | 12, 10, 5 | Thiên sinh level = innate `maxLevel` (the LOCAL top level stands for 100%) | every stat +5%, Sinh lực +10%; attack and move speed excluded |
+
+Only pieces worn in their own slot among **positions 1-12** count (12 = the client's `g`); the original
+computes the counts server-side and they were never captured, so the counting rules in the table are
+inferred. The percentages apply to the final stats in `stats()`, additively when two effects raise the
+same stat. S1214 is pushed at scene-ready and from `sheet()` (every equip, unequip or upgrade ends there),
+only when the counts change; a character whose counts are all 0 never gets one, which keeps the pinned
+login burst unchanged. Note: the server's gem catalog (`equip-upgrade.json gems`) only inlays loại 1
+gems today, so effect 3 cannot be reached through play yet.
+
+## Equip rule (C261)
+
+`inventory.cjs` now mirrors the client's own `Ut()` (chunk-JDZN5XQZ): position 1-19 only (13 特殊, 14 神器,
+15/16 玉佩, 17, 18 and 19 included; 0 and 20 are not equipment, 21-24 go through the mount panel);
+`limitGrade ≤ level`, refused with notice-table 508 "Trang bị này chỉ dùng cho cấp $0 trở lên."
+(volamcm-licensed, the closest original source); a sect-bound piece needs the same sect, or with no sect
+the client's gender fallback (parties 1/2/6/7/8 for `sex !== 1`), refused silently (no original text).
+Pieces already worn stay worn. A bow or Động Tiêu (kind 2, position 19 in the original S240) sent with
+C261 goes to `weapon.use()` instead (docs/ITEM-STATS-CAPTURE.md).
+
 ## Admin
 
 `actions.cjs` adds an **`equip-forge`** action: `{ slot, stars?, innate?, ascend?, gems?: [ids], opts?:
@@ -196,7 +243,7 @@ running game.
 
 - **gameplay.cjs**: construct `equipUpgrade`, chain its `handle` right after `tuteng.handle` (so op 14
   stays with Đồ Đằng), fold `equipUpgrade.bonuses(r)` into `stats()`, export it.
-- **codec.cjs**: `...equipUpgradeSizes` (701/703/704/710/711/717 = 7) added to the per-module block.
+- **codec.cjs**: `...equipUpgradeSizes` (701/703/711 = 7, 704 = 6, 710 = 12, 717 = 10) added to the per-module block.
 - **inventory.cjs**: the shared `writeInstanceTail` helper (exported) emits the variable-length
   stars/opts/gems/innate/ascend record; `snapshot`, `body` and `writeItem` call it.
 - Everything persists on `role.inventory.slots[]` (plain arrays/objects), so it round-trips through

@@ -25,9 +25,59 @@ const { newTicket, TICKET_LENGTH } = require("./auth/portal.cjs");
 let tickets = new Sessions(120000, 10000, { tokenLength: TICKET_LENGTH });
 let portal;
 const registerPage = path.join(__dirname, "../public/dang-ky.html");
-// The original portal's "Đăng ký" button points at the publisher's site; serve ours instead.
+// The original portal's "Đăng ký" button points at the publisher's site; serve ours instead. The
+// obfuscated chunk holds the URL as a string-table entry, the readable one as a plain literal.
 const { encodeLiteral } = require("./auth/client-strings.cjs");
-const REGISTER_LINK = [encodeLiteral("https://id.tpl.vn/register?utm_source=MCT"), encodeLiteral("/dang-ky/")];
+const REGISTER_URL = "https://id.tpl.vn/register?utm_source=MCT";
+const REGISTER_LINK = {
+  original: [encodeLiteral(REGISTER_URL), encodeLiteral("/dang-ky/")],
+  readable: [JSON.stringify(REGISTER_URL), JSON.stringify("/dang-ky/")],
+};
+// The client's JS (v/<build>/src/**.js) is served from the readable copy generated beside the
+// mirror (server/scripts/deobfuscate-client.cjs, docs/CLIENT-CHUNKS.md): same paths, same behaviour,
+// plain strings. CLIENT_READABLE=0 serves the obfuscated mirror. Patch and mobtalk keys stay the
+// mirror path either way; only the bytes read change.
+const CLIENT_READABLE = process.env.CLIENT_READABLE !== "0";
+const READABLE_ROOT = path.join(ROOT, "client-readable");
+const CLIENT_JS = /^v\/7c1bebf98598\/src\/.+\.js$/;
+const readableMissing = new Set();
+const TEXT_EXT = new Set([".html", ".js", ".css", ".json"]);
+// Final bytes + ETag of each text file, rebuilt when the source's mtime or size changes (the readable
+// main.js is 2 MB; the rewrites and the hash run once, not per request). Bounded by total bytes.
+const textCache = new Map();
+let textCacheBytes = 0;
+function textResponse(source, cdnKey, variant) {
+  const st = fs.statSync(source), stamp = st.mtimeMs + ":" + st.size;
+  const hit = textCache.get(source);
+  if (hit && hit.stamp === stamp) return hit;
+  // Absolute original domains become local paths. In the readable client these could now match
+  // inside JS strings; none does today, and readable-client.test.cjs keeps it that way.
+  let text = fs
+    .readFileSync(source, "utf8")
+    .replaceAll("https://cdn-mct.tepaylink.vn/h5", "/cdn")
+    .replaceAll("https://h5.mongchiton.vn", "");
+  const swap = REGISTER_LINK[variant === "readable" ? "readable" : "original"];
+  text = text.replaceAll(swap[0], swap[1]);
+  if (cdnKey) text = clientPatches.apply(cdnKey, text, variant || undefined).text;
+  const data = Buffer.from(text);
+  const tag = variant === "readable" ? "r-" : variant === "original" ? "o-" : "";
+  const entry = { stamp, data, etag: '"vlcm-' + tag + crypto.createHash("sha1").update(data).digest("hex").slice(0, 20) + '"' };
+  if (hit) textCacheBytes -= hit.data.length;
+  textCache.delete(source);
+  textCache.set(source, entry);
+  textCacheBytes += data.length;
+  for (const [k, v] of textCache) {
+    if (textCacheBytes <= 64 * 1024 * 1024) break;
+    textCache.delete(k);
+    textCacheBytes -= v.data.length;
+  }
+  return entry;
+}
+// If-None-Match: a list of tags, possibly weak (nginx gzip turns ours into W/"...").
+function etagMatches(header, etag) {
+  if (!header) return false;
+  return header.split(",").some((t) => { t = t.trim(); return t === "*" || t.replace(/^W\//, "") === etag; });
+}
 // Exact-string patches applied to mirrored client files at serve time (CLIENT_PATCHES=0 disables).
 const clientPatches = require("./client-patches.cjs").createPatcher();
 // Monster speech tables: merged data/mobtalk.json (+ mobs.json without its talks), re-encrypted with
@@ -123,6 +173,21 @@ async function session(account) {
   await sessions.set(token, account);
   return token;
 }
+// One short log line per client IP every 10 s; the body is read up to 16 KB and never stored.
+const clientErrorSeen = new Map();
+async function clientError(req, res) {
+  if (req.method !== "POST") { res.writeHead(405, { Allow: "POST" }); return res.end(); }
+  let raw = "";
+  for await (const c of req) { raw += c; if (raw.length > 16384) break; }
+  const ip = clientIp(req), now = Date.now();
+  if (now - (clientErrorSeen.get(ip) || 0) >= 10000) {
+    if (clientErrorSeen.size > 1000) clientErrorSeen.clear();
+    clientErrorSeen.set(ip, now);
+    console.warn("client error", ip, raw.replace(/\s+/g, " ").slice(0, 300));
+  }
+  res.writeHead(204);
+  res.end();
+}
 const server = http.createServer(async (req, res) => {
   try {
     let u = new URL(req.url, "http://localhost"),
@@ -146,6 +211,9 @@ const server = http.createServer(async (req, res) => {
       });
     // Client performance beacons (main.js `gz`): accepted and dropped.
     if (p === "/debug/client-perf") { res.writeHead(204); return res.end(); }
+    // Client error reports (chunk-ZJQM76WU.js `ee`: POST JSON to "/debug/client-error", prefixed with
+    // the api base, so "/lapi/debug/client-error" with vlcm.client.json). Logged briefly, then dropped.
+    if (p === "/debug/client-error" || p === "/lapi/debug/client-error") return clientError(req, res);
     if (p === "/dang-ky" || p === "/dang-ky/" || p === "/register" || p === "/register/") {
       if (!p.endsWith("/")) { res.writeHead(301, { Location: p + "/" }); return res.end(); }
       res.writeHead(200, {
@@ -267,38 +335,44 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(404);
       return res.end("Not found");
     }
+    // Patch, mobtalk and readable-copy lookups are keyed by the mirror path under the CDN root.
+    const cdnKey = file.startsWith(CDN + path.sep) ? path.relative(CDN, file).split(path.sep).join("/") : null;
     // A table this server re-encrypted (src/mobtalk.cjs) replaces the mirrored bytes.
-    const generated = file.startsWith(CDN + path.sep) ? mobtalk.serve(path.relative(CDN, file).split(path.sep).join("/")) : null;
-    let data = generated ? generated.data : fs.readFileSync(file),
-      ext = path.extname(file);
+    const generated = cdnKey ? mobtalk.serve(cdnKey) : null;
+    const ext = path.extname(file);
     const mime = {
-      ".html": "text/html",
-      ".js": "text/javascript",
-      ".json": "application/json",
-      ".css": "text/css",
+      ".html": "text/html; charset=utf-8",
+      ".js": "text/javascript; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
       ".png": "image/png",
       ".jpg": "image/jpeg",
       ".webp": "image/webp",
       ".svg": "image/svg+xml",
       ".webmanifest": "application/manifest+json",
     };
-    let etag = generated ? generated.etag : null;
-    if ([".html", ".js", ".css", ".json"].includes(ext)) {
-      let text = data
-        .toString()
-        .replaceAll("https://cdn-mct.tepaylink.vn/h5", "/cdn")
-        .replaceAll("https://h5.mongchiton.vn", "")
-        .replaceAll(REGISTER_LINK[0], REGISTER_LINK[1]);
-      if (file.startsWith(CDN + path.sep))
-        ({ text, etag } = clientPatches.apply(path.relative(CDN, file).split(path.sep).join("/"), text));
-      data = Buffer.from(text);
-    }
-    // A patched file must never be served from a cache that holds the unpatched copy (or an older
-    // patch set): revalidate every time, against an ETag of the patched bytes.
+    let data, etag;
+    if (generated) ({ data, etag } = generated);
+    else if (TEXT_EXT.has(ext)) {
+      let source = file, variant = null;
+      if (cdnKey && CLIENT_JS.test(cdnKey)) {
+        variant = "original";
+        const readable = path.join(READABLE_ROOT, cdnKey);
+        if (CLIENT_READABLE && fs.existsSync(readable)) (source = readable), (variant = "readable");
+        else if (CLIENT_READABLE && !readableMissing.has(cdnKey)) {
+          readableMissing.add(cdnKey);
+          console.warn(`[client-readable] ${cdnKey} has no readable copy; serving the obfuscated mirror (npm run client:readable)`);
+        }
+      }
+      ({ data, etag } = textResponse(source, cdnKey, variant));
+    } else data = fs.readFileSync(file);
+    // Text and generated files are revalidated on every load (no-cache + ETag of the final bytes), so
+    // a browser never mixes readable and obfuscated chunks or keeps an older patch set, and an
+    // unchanged file costs a 304.
     const headers = { "Content-Type": mime[ext] || "application/octet-stream" };
     if (etag) {
       Object.assign(headers, { "Cache-Control": "no-cache", ETag: etag });
-      if (req.headers["if-none-match"] === etag) {
+      if (etagMatches(req.headers["if-none-match"], etag)) {
         res.writeHead(304, headers);
         return res.end();
       }
@@ -311,7 +385,7 @@ const server = http.createServer(async (req, res) => {
     res.end("Server error");
   }
 });
-const { Writer, frames, validate } = require("./network/codec.cjs");
+const { Writer, frames, validate, isProtocolError } = require("./network/codec.cjs");
 function send(ws, id, fn = () => {}) {
   if (ws.readyState !== 1) return;
   if (ws.bufferedAmount > config.maxBufferedBytes) { metrics.backpressure++; ws.close(1013, "Slow consumer"); return; }
@@ -333,10 +407,20 @@ const world = new World({
   leave: (peer, entity) => send(peer, 104, w => w.u16(1).u32(entity.id)),
 });
 const collision = new (require("./map/collision.cjs").CollisionMaps)(scenes,path.join(ROOT,"resolved-data/map"),sceneMapLayerDirs);
-// Move-speed guard: bounds the walk rate to the player's server-known move speed (gameplay.movementSpeed,
-// read lazily so it sees mounts/slow). walk-guard repositions anything faster. docs/PROTOCOL-MOVE-SPEED.md.
-const speedGuard = require("./movement/move-speed-guard.cjs").createSpeedGuard({ speed: ws => gameplay.movementSpeed(ws) });
-const walkGuard = require("./movement/walk-guard.cjs").createWalkGuard({ collision, send, speedGuard });
+// Player walking (C3 Stop, C10061 Walk): the client's own pathing decides the steps and normal walking
+// is never answered with an S107 reposition (the old trail/rate guard rubber-banded players). By default
+// only walls are checked (createTerrainGuard: each step must pass the client's canStep; a route into a
+// wall is cut at the last good tile), so no character can stand inside a wall. WALK_TERRAIN=0 = bounds only.
+// The stricter checks are kept but OFF by default:
+//   WALK_GUARD=1        terrain plus route-start trail check (walk-guard.cjs), S107 on any bad step;
+//   MOVE_SPEED_GUARD=1  that plus the walk-rate bucket (move-speed-guard.cjs, docs/PROTOCOL-MOVE-SPEED.md).
+const speedGuard = process.env.MOVE_SPEED_GUARD === "1"
+  ? require("./movement/move-speed-guard.cjs").createSpeedGuard({ speed: ws => gameplay.movementSpeed(ws) })
+  : undefined;
+const walkGuard = speedGuard || process.env.WALK_GUARD === "1"
+  ? require("./movement/walk-guard.cjs").createWalkGuard({ collision, send, speedGuard })
+  : process.env.WALK_TERRAIN === "0" ? null
+  : require("./movement/walk-guard.cjs").createTerrainGuard({ collision, send });
 // Dead-actor packet policy: while a player is dead, gameplay mutations are rejected. docs/PROTOCOL-DEAD-ACTOR.md.
 const deadPolicy = require("./gameplay/dead-policy.cjs")({ send });
 const gameplay = require("./gameplay/gameplay.cjs")({ send, clients, save, world, collision, scenes, roles:()=>db.roles, trainingDummy: process.env.TRAINING_DUMMY === "1", transfer: transferScene, landing: landingPoint, createRole });
@@ -428,26 +512,47 @@ const pingTimer = setInterval(() => {
     if (peer.role) send(peer, 10002, (w) => w.f64(Date.now()).u16(0));
 }, 5000);
 pingTimer.unref();
+// Logout work for one socket, run once: on its close event, or at once when a newer login of the same
+// role takes over (then the old socket's late close event must not touch the new session).
+function detach(ws) {
+  if (ws.detached) return;
+  ws.detached = true;
+  clients.delete(ws);
+  if(ws.role)gameplay.social.logout(ws);
+  if(ws.role)for(const m of [gameplay.mentor,gameplay.wedding,gameplay.arena,gameplay.huashan])m.logout(ws);
+  if(ws.role)gameplay.questSpawns.logout(ws);
+  gameplay.meditation.stop(ws);
+  gameplay.jump.stop(ws);
+  gameplay.death.stop(ws);
+  if (ws.role && owners.get(ws.role.id) === ws) {
+    owners.delete(ws.role.id);
+    if (ws.entity) world.remove(ws.entity);
+  }
+  ws.entity = null; ws.ready = false;
+  if (ws.role) { save(); checkpoint.flush().catch(error => console.error("logout save", error.code || "failed")); }
+}
+// S114 Kick (str reason) before closing. The client (chunk-QZCL2KT6.js) treats a close WITHOUT it as
+// a lost connection and reconnects on its own; a reason from its list `I` stops that and shows the
+// text. Every reason below is one of the client's own strings from that list.
+const KICK = {
+  format: "Gói đăng nhập sai định dạng",
+  noRole: "Không tìm thấy nhân vật",
+  noLogin: "Chưa đăng nhập",
+  expired: "Phiên đăng nhập hết hạn, hãy đăng nhập lại",
+  inUse: "Tài khoản đang được dùng ở nơi khác",
+  replaced: "Bạn đăng nhập ở nơi khác, bị ngắt kết nối với server.",
+};
+function kick(ws, text, reason) {
+  send(ws, 114, w => w.str(text));
+  ws.close(1008, reason);
+}
 const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 65536 });
 wss.on("connection", (ws) => {
   if (draining || clients.size >= config.maxConnections) { ws.close(1013, "Unavailable"); return; }
   ws.budget = new Budget(config.packetRate, config.packetBurst);
   clients.add(ws);
   ws.on("error", console.error);
-  ws.on("close", () => {
-    clients.delete(ws);
-    if(ws.role)gameplay.social.logout(ws);
-    if(ws.role)for(const m of [gameplay.mentor,gameplay.wedding,gameplay.arena,gameplay.huashan])m.logout(ws);
-    if(ws.role)gameplay.questSpawns.logout(ws);
-    gameplay.meditation.stop(ws);
-    gameplay.jump.stop(ws);
-    gameplay.death.stop(ws);
-    if (ws.role && owners.get(ws.role.id) === ws) {
-      owners.delete(ws.role.id);
-      if (ws.entity) world.remove(ws.entity);
-    }
-    if (ws.role) { save(); checkpoint.flush().catch(error => console.error("logout save", error.code || "failed")); }
-  });
+  ws.on("close", () => detach(ws));
   let pending = 0, pendingBytes = 0, processing = Promise.resolve();
   ws.on("message", (data, isBinary) => {
     if (pending >= 64 || pendingBytes + data.length > 131072) { ws.close(1008, "Command queue full"); return; }
@@ -459,8 +564,14 @@ wss.on("connection", (ws) => {
       const batch = frames(data);
       if (!ws.budget.take(batch.length)) { metrics.rateLimited++; ws.close(1008, "Rate limit"); return; }
       for (const { id, body: b } of batch) {
-        validate(id, b);
+        try { validate(id, b); } catch (e) {
+          if (id === 1) { metrics.packetErrors++; console.error("packet", e.message); kick(ws, KICK.format, "Malformed login"); return; }
+          throw e;
+        }
         metrics.packetsIn++;
+        // A handler bug (anything but a malformed-packet error) is logged and the packet dropped; the
+        // socket stays open. The catch is at the end of this loop body (left unindented).
+        try {
         let p = 0;
         const str = () => {
           let n = b.readUInt16BE(p);
@@ -475,14 +586,20 @@ wss.on("connection", (ws) => {
           let token = str(),
             rid = b.readInt32BE(p);
           let r = db.roles.find((r) => r.id === rid);
-          if (!r || await sessions.get(token) !== r.account) {
-            ws.close(1008, "Invalid session");
-            return;
-          }
+          if (!r) { kick(ws, KICK.noRole, "Invalid session"); return; }
+          if (await sessions.get(token) !== r.account) { kick(ws, KICK.expired, "Invalid session"); return; }
           const expires = await sessions.expiresAt(token);
           if (ws.readyState !== 1) return;
-          if (expires <= Date.now()) { ws.close(1008, "Session expired"); return; }
-          if (ws.role || owners.has(r.id)) { ws.close(1008, "Role already connected"); return; }
+          if (expires <= Date.now()) { kick(ws, KICK.expired, "Session expired"); return; }
+          if (ws.role) { kick(ws, KICK.inUse, "Role already connected"); return; }
+          // The same role logged in again (a second tab, or a reconnect while the old socket is
+          // half-open): the newest login wins. The old one is told why (its client then stops
+          // reconnecting, so two tabs cannot keep taking the role from each other) and detached now.
+          const old = owners.get(r.id);
+          if (old && old !== ws) {
+            detach(old);
+            kick(old, KICK.replaced, "Replaced by a new login");
+          }
           owners.set(r.id, ws);
           ws.sessionToken = token;
           ws.sessionExpires = expires;
@@ -503,8 +620,8 @@ wss.on("connection", (ws) => {
           continue;
         }
         let r = ws.role;
-        if (!r) { ws.close(1008, "Login required"); return; }
-        if (Date.now() >= ws.sessionExpires) { ws.close(1008, "Session expired"); return; }
+        if (!r) { kick(ws, KICK.noLogin, "Login required"); return; }
+        if (Date.now() >= ws.sessionExpires) { kick(ws, KICK.expired, "Session expired"); return; }
         // The client may still send movement/portal packets during its predicted
         // flight. Ignore them: S107 would cancel the animation and snap the camera.
         if ([3, 10061, 10051].includes(id) && gameplay.jump.flying(ws)) { gameplay.jump.queueGround(ws,id,b); continue; }
@@ -577,7 +694,14 @@ wss.on("connection", (ws) => {
           // Newer-build 29ee050459b0 ADD-SAFE panels; each pushes only if the role uses it (dormant for the mirror).
           for (const m of [gameplay.doiPhai, gameplay.honHoan, gameplay.lucLong, gameplay.thienPhu, gameplay.yuanpan, gameplay.vanBao]) m.login(ws);
           gameplay.inventory.qualities(ws);              // S1442: item quality colours (docs/ITEM-ASSETS.md)
+          gameplay.equipSets.sync(ws);                   // S1214: combination-set counts, only when any is non-zero
           gameplay.welfare.login(ws);                    // Phúc lợi: count the login day, push the Hint dots
+          // Once per socket, not per scene: enter() clears ws.ready on every transfer, so C2 comes again.
+          if (!ws.loginDone) {
+            ws.loginDone = true;
+            gameplay.achievements.login(ws);             // silent catch-up of already-met achievements
+            gameplay.feast.login(ws);                    // unclaimed red-packet reminder
+          }
           send(ws,116,w=>{w.u32(r.id);appearance.write(w,r)});
           continue;
         }
@@ -596,7 +720,7 @@ wss.on("connection", (ws) => {
           if (!ws.ready) continue;
           const x = b.readInt16BE(0), y = b.readInt16BE(2), scene = scenes.get(r.scene);
           if (x < 0 || y < 0 || x >= scene.w || y >= scene.h) continue;
-          if (!walkGuard.stop(ws, x, y)) continue;
+          if (walkGuard && !walkGuard.stop(ws, x, y)) continue;
           r.x = x; r.y = y;
           world.move(ws.entity, x, y);
           for (const peer of world.observers(ws.entity))
@@ -619,23 +743,31 @@ wss.on("connection", (ws) => {
             n = b[4],
             dx = [-1, 0, 1, 1, 1, 0, -1, -1],
             dy = [-1, -1, -1, 0, 1, 1, 1, 0];
+          let s = scenes.get(r.scene);
+          // Sanity only: a route that starts outside the scene is dropped silently (no S107).
+          if (x < 0 || y < 0 || x >= s.w || y >= s.h) continue;
           for (let i = 0; i < n; i++) {
             let d = (b[5 + (i >> 1)] >> (i % 2 ? 0 : 4)) & 15;
             if (d > 7) throw Error("direction");
             x += dx[d];
             y += dy[d];
           }
-          if (!walkGuard.walk(ws, b)) continue;
-          let s = scenes.get(r.scene);
+          let body = b;
+          if (walkGuard) {
+            const ok = walkGuard.walk(ws, b);
+            if (!ok) continue;
+            if (ok.cut) { x = ok.x; y = ok.y; n = ok.n; body = ok.body; }
+          }
           if (x >= 0 && y >= 0 && x < s.w && y < s.h) {
             r.x = x;
             r.y = y;
             world.move(ws.entity, x, y);
             for (const peer of world.observers(ws.entity))
-              if (peer !== ws)
+              if (peer !== ws && n === 0) send(peer, 106, (w) => w.u32(r.id).i16(x).i16(y).u8(8)); // route cut to nothing
+              else if (peer !== ws)
                 send(peer, 105, (w) => {
                   w.u32(r.id).u16(gameplay.movementSpeed(ws));
-                  w.parts.push(b.subarray(0, 5 + Math.ceil(n / 2)));
+                  w.parts.push(body.subarray(0, 5 + Math.ceil(n / 2)));
                 });
             save();
           }
@@ -658,6 +790,12 @@ wss.on("connection", (ws) => {
             enter(ws);
             save();
           }
+        }
+        } catch (e) {
+          // A failed hello (e.g. the session store) still closes: without S114 the client retries.
+          if (id === 1 || isProtocolError(e)) throw e;
+          metrics.packetErrors++;
+          console.error("handler", id, e?.stack || e);
         }
       }
     } catch (e) {

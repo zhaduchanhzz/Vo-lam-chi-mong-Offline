@@ -6,53 +6,21 @@
 // build, a re-mirrored chunk), the whole file is served unpatched and a warning is logged once,
 // rather than serving a half-patched chunk. CLIENT_PATCHES=0 turns the layer off.
 //
-// The obfuscated chunks keep their strings in an encoded table, so the patches replace the
-// decoder call at the use site (`d(0x424)`) with a string literal. Recover a call's text with
-// `node server/scripts/decode-chunk.cjs <chunk.js>` (docs/CLIENT-CHUNKS.md).
+// A patch sees the text actually served: by default the readable client (client-readable/, plain
+// string literals, prettier-formatted), or the obfuscated mirror with CLIENT_READABLE=0, where strings
+// sit in an encoded table and a patch has to replace the decoder call at the use site (`d(0x424)`).
+// Give such a patch `variant: 'readable'` or `'original'`; a patch without one applies to both. The
+// key is always the mirror path. docs/CLIENT-CHUNKS.md.
 //
-// The current set only rewrites the copy of the quest gates this server removed: the gates
-// themselves are server-driven and are opened in gameplay/unlocks.cjs and gameplay/weapon.cjs.
-// See docs/FEATURE-UNLOCKS.md.
+// The list is empty: the five patches that rewrote the quest-gate copy (Ám khí, Cung tên, the Ám khí
+// inspect text, the Đan điền tab tooltip and its guide step) were removed when those systems went back
+// to the original Trưởng Lão quests (508, 509, 510), so the client shows its own text again. The
+// machinery stays for any future patch. See docs/FEATURE-UNLOCKS.md.
 const crypto = require('crypto');
 
 const BUILD = 'v/7c1bebf98598/src/';
-const PATCHES = Object.freeze([
-  {
-    id: 'anqi-tip',
-    file: BUILD + 'chunk-X7RXBXQZ.js',
-    // "Hoàn thành nhiệm vụ phụ tuyến cấp 14 có thể nhận được Ám khí"
-    find: "'anqiTip':d(0x424)",
-    replace: "'anqiTip':\"Nhân vật đạt cấp 14 sẽ nhận được Ám khí\"",
-  },
-  {
-    id: 'bow-tip',
-    file: BUILD + 'chunk-X7RXBXQZ.js',
-    // "Hoàn thành nhiệm vụ phụ tuyến cấp 60 có thể nhận được Cung tên"
-    find: "'bowTip':d(0x3b8)",
-    replace: "'bowTip':\"Nhân vật đạt cấp 60 sẽ nhận được Cung tên\"",
-  },
-  {
-    id: 'anqi-view-none',
-    file: BUILD + 'chunk-X7RXBXQZ.js',
-    // "Đối phương chưa hoàn thành nhiệm vụ phụ tuyến cấp 14, không thể xem"
-    find: "'viewNone':d(0x490)",
-    replace: "'viewNone':\"Đối phương chưa có Ám khí, không thể xem\"",
-  },
-  {
-    id: 'dantian-tip',
-    file: BUILD + 'chunk-3LTENEVM.js',
-    // "Hoàn thành nhiệm vụ phụ tuyến cấp 65 có thể tu luyện cấp kế tiếp" (Đan điền tab tooltip)
-    find: ',e=c(0x1f4),',
-    replace: ',e="Nhân vật đạt cấp 65 có thể tu luyện Đan Điền",',
-  },
-  {
-    id: 'dantian-guide',
-    file: BUILD + 'main.js',
-    // "Đan điền: mở sau nhiệm vụ của Trưởng Lão ở Tương Dương;\nnâng cấp tầng để tăng thuộc tính."
-    find: "'text':()=>b(0x2c83)",
-    replace: "'text':()=>\"Đan điền: mở khi đạt cấp 65;\\nnâng cấp tầng để tăng thuộc tính.\"",
-  },
-]);
+// Each entry: { id, file: BUILD + '<chunk>.js', find: "<exact text>", replace: "<text>", variant? }.
+const PATCHES = Object.freeze([]);
 
 function count(text, find) {
   let n = 0;
@@ -64,6 +32,7 @@ function createPatcher({ enabled = process.env.CLIENT_PATCHES !== '0', patches =
   const byFile = new Map();
   for (const p of patches) {
     if (!p.find || p.find === p.replace) throw Error('client patch ' + p.id + ': empty or no-op');
+    if (p.variant && p.variant !== 'readable' && p.variant !== 'original') throw Error('client patch ' + p.id + ': unknown variant ' + p.variant);
     if (!byFile.has(p.file)) byFile.set(p.file, []);
     byFile.get(p.file).push(p);
   }
@@ -72,9 +41,11 @@ function createPatcher({ enabled = process.env.CLIENT_PATCHES !== '0', patches =
   const cache = new Map();
 
   // Returns { text, applied: [ids], etag } where etag is set only when the file was patched.
-  function apply(file, text) {
-    const list = enabled ? byFile.get(file) : undefined;
-    if (!list) return { text, applied: [], etag: null };
+  // `variant` ('readable' | 'original') selects the patches written for that form of the file.
+  function apply(file, text, variant) {
+    const all = enabled ? byFile.get(file) : undefined;
+    const list = all && variant ? all.filter((p) => !p.variant || p.variant === variant) : all;
+    if (!list || !list.length) return { text, applied: [], etag: null };
     const key = crypto.createHash('sha1').update(text).digest('hex');
     const hit = cache.get(file);
     if (hit && hit.key === key) return hit.result;

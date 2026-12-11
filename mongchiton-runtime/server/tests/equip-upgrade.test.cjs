@@ -50,6 +50,12 @@ function harness(slots, opts = {}) {
 const infoBody = (op, slot) => new Writer().u8(op).i16(slot).i32(0).bytes();
 const startBody = (slot, material, extra) => new Writer().i16(slot).i32(material).u8(extra).bytes();
 const agreeBody = (op, slot, yes) => new Writer().u8(op).i16(slot).u8(yes).bytes();
+// The other writers, copied from the client store (main.js build 7c1bebf98598):
+// innate(slot, itemId) i16,i32 · gemInlay(slot, itemId, gemBagSlot, gemId) i16,i32,i16,i32 ·
+// ascend(itemId, slot, material) i32,i16,i32.
+const innateBody = (slot, itemId) => new Writer().i16(slot).i32(itemId).bytes();
+const inlayBody = (slot, itemId, gemSlot, gemId) => new Writer().i16(slot).i32(itemId).i16(gemSlot).i32(gemId).bytes();
+const ascendBody = (itemId, slot, material) => new Writer().i32(itemId).i16(slot).i32(material).bytes();
 // S720 Info: u8 op, i16 slot, i32 itemId, i32 rate, i32 cost, i32 material, i32 count, i32 reward, i32 extra
 const readInfo = (b) => ({ op: b[0], slot: b.readInt16BE(1), itemId: b.readInt32BE(3), rate: b.readInt32BE(7), cost: b.readInt32BE(11), material: b.readInt32BE(15), count: b.readInt32BE(19), reward: b.readInt32BE(23), extra: b.readInt32BE(27) });
 // S722 Result: u8 op, u8 ok, i16 slot
@@ -61,11 +67,14 @@ function readConfirm(b) {
 }
 
 // ---- packet layout / validate -------------------------------------------------------------------
-test("codec accepts the 7-byte start packets and rejects a wrong size", () => {
-  for (const id of [701, 703, 704, 710, 711, 717]) {
-    codec.validate(id, Buffer.alloc(7));
-    assert.throws(() => codec.validate(id, Buffer.alloc(6)), /length/);
+test("codec accepts each start packet at its client size and rejects a wrong size", () => {
+  for (const [id, size] of [[701, 7], [703, 7], [704, 6], [710, 12], [711, 7], [717, 10]]) {
+    codec.validate(id, Buffer.alloc(size));
+    for (const bad of [size - 1, size + 1]) assert.throws(() => codec.validate(id, Buffer.alloc(bad)), /length/, id + " at " + bad);
   }
+  assert.equal(innateBody(3, ARMOR).length, 6);
+  assert.equal(inlayBody(3, ARMOR, 100, 6101).length, 12);
+  assert.equal(ascendBody(WEAPON, 1, ASCEND).length, 10);
   // Info (700) and Agree (708) are shared with Đồ Đằng and already registered.
   codec.validate(700, Buffer.alloc(7));
   codec.validate(708, Buffer.alloc(4));
@@ -124,14 +133,32 @@ test("a successful strengthen raises stars and the stat bonus; cost scales each 
   assert.equal(readResult(h.last(722).b).ok, 1);
   assert.equal(h.role.copper, before - cfg.strengthen.copper[0]);
   assert.equal(h.count(STONE), stones0 - cfg.strengthen.materialCount[0]);
+  // The weapon has a real base attack (20), so the gain is the client tooltip's trunc(base x stars x 0.291).
   const b1 = createEquip.bonuses(h.role).atk;
-  assert.equal(b1, cfg.strengthen.atkInc[0], "atk bonus = level-1 increment");
-  // climb to +5 and confirm the stat bonus is the rising cumulative sum
+  assert.equal(b1, Math.trunc(20 * 1 * 0.291), "atk bonus = the tooltip's +1 gain");
+  // climb to +5 and confirm the stat bonus follows the same formula
   for (let i = 0; i < 4; i++) h.m.handle(h.ws, 701, startBody(1, STONE, 0));
   assert.equal(createEquip.starLevel(h.item(1)), 5);
-  const sum5 = cfg.strengthen.atkInc.slice(0, 5).reduce((a, n) => a + n, 0);
-  assert.equal(createEquip.bonuses(h.role).atk, sum5);
-  assert.ok(cfg.strengthen.atkInc[4] > cfg.strengthen.atkInc[0], "gain per level rises");
+  assert.equal(createEquip.bonuses(h.role).atk, Math.trunc(20 * 5 * 0.291));
+});
+
+test("Cường hóa scales the definition's base stats like the client tooltip; zero-base gear keeps the LOCAL curves", () => {
+  // Base stats > 0: every positive base stat gains trunc(base x level x 0.291), nothing else.
+  const g = createEquip.starBonus({ attack: 35, defence: 0, hp: 100, crit: 8 }, 7);
+  assert.deepEqual(g, { atk: Math.trunc(35 * 7 * 0.291), def: 0, hp: Math.trunc(100 * 7 * 0.291), crit: Math.trunc(8 * 7 * 0.291), dodge: 0, mp: 0, pp: 0 });
+  // All-zero base (no capture yet): the LOCAL tracks by slot, so the forge still does something.
+  const sum = (arr, n) => arr.slice(0, n).reduce((a, v) => a + v, 0);
+  const weapon = createEquip.starBonus({ position: 1 }, 3), armour = createEquip.starBonus({ position: 4 }, 3), ring = createEquip.starBonus({ position: 9 }, 3);
+  assert.equal(weapon.atk, sum(cfg.strengthen.atkInc, 3)); assert.equal(weapon.def, 0);
+  assert.equal(armour.def, sum(cfg.strengthen.defInc, 3)); assert.equal(armour.atk, 0);
+  assert.equal(ring.atk + ring.def, 0); assert.equal(ring.hp, sum(cfg.strengthen.hpInc, 3));
+  assert.deepEqual(createEquip.starBonus({ attack: 50 }, 0), { atk: 0, def: 0, hp: 0, crit: 0, dodge: 0, mp: 0, pp: 0 });
+});
+
+test("bows and Động Tiêu are weapon-panel items, never forged as worn gear", () => {
+  assert.equal(createEquip.wearable({ id: 114101 }), false);
+  assert.equal(createEquip.wearable({ id: 118701 }), false);
+  assert.equal(createEquip.wearable({ id: WEAPON }), true);
 });
 
 test("a failed strengthen: keeps the level below safeLevel, drops one at/above it, and a Hồn Phù holds it", () => {
@@ -178,7 +205,7 @@ test("strengthen refuses and consumes nothing without the real stone in the bag"
 // ---- Khảm ngọc (gems) ---------------------------------------------------------------------------
 test("gem inlay writes a socket and remove returns the gem to the bag", () => {
   const h = harness([{ slot: 3, id: ARMOR, count: 1 }, { slot: 100, id: 6101, count: 1 }]);
-  h.m.handle(h.ws, 710, startBody(3, 6101, 0));
+  h.m.handle(h.ws, 710, inlayBody(3, ARMOR, 100, 6101));
   assert.deepEqual(h.item(3).gems, [{ id: 6101, type: cfg.gems.catalog["6101"].type, val: cfg.gems.catalog["6101"].val }]);
   assert.equal(h.count(6101), 0, "the gem left the bag");
   assert.equal(readResult(h.last(722).b).ok, 1);
@@ -192,12 +219,12 @@ test("gem inlay writes a socket and remove returns the gem to the bag", () => {
 
 test("gem inlay refuses a non-gem item id and a full item", () => {
   const h = harness([{ slot: 3, id: ARMOR, count: 1 }, { slot: 100, id: 9999, count: 1 }]);
-  h.m.handle(h.ws, 710, startBody(3, 9999, 0));
+  h.m.handle(h.ws, 710, inlayBody(3, ARMOR, 100, 9999));
   assert.equal(h.item(3).gems, undefined);
   assert.equal(readResult(h.last(722).b).ok, 0);
   // fill all sockets, then one more is refused
   const full = harness([{ slot: 3, id: ARMOR, count: 1, gems: Array(cfg.gems.maxSockets).fill({ id: 6101, type: 1, val: 30 }) }, { slot: 100, id: 6102, count: 1 }]);
-  full.m.handle(full.ws, 710, startBody(3, 6102, 0));
+  full.m.handle(full.ws, 710, inlayBody(3, ARMOR, 100, 6102));
   assert.equal(full.item(3).gems.length, cfg.gems.maxSockets, "no over-socketing");
   assert.equal(full.count(6102), 1, "the gem was not consumed");
 });
@@ -230,12 +257,12 @@ test("reroll keeps the old opts with C708 no (materials still spent)", () => {
 // ---- Thiên sinh / Thăng cấp ---------------------------------------------------------------------
 test("innate and ascend raise their instance bytes and feed the stat sum", () => {
   const inn = harness([{ slot: 3, id: ARMOR, count: 1 }, { slot: 100, id: INNATE, count: 10 }], { random: () => 0 });
-  inn.m.handle(inn.ws, 704, startBody(3, INNATE, 0));
+  inn.m.handle(inn.ws, 704, innateBody(3, ARMOR));
   assert.equal(inn.item(3).innate, 1);
   assert.equal(createEquip.bonuses(inn.role).crit, cfg.innate.critInc[0]);
 
   const asc = harness([{ slot: 1, id: WEAPON, count: 1 }, { slot: 100, id: ASCEND, count: 20 }], { random: () => 0 });
-  asc.m.handle(asc.ws, 717, startBody(1, ASCEND, 0));
+  asc.m.handle(asc.ws, 717, ascendBody(WEAPON, 1, ASCEND));
   assert.equal(asc.item(1).ascend, 1);
   assert.equal(createEquip.bonuses(asc.role).atk, cfg.ascend.atkInc[0]);
 });
@@ -286,7 +313,7 @@ test("an enhanced weapon raises atk in the character sheet (S113/S380)", () => {
     // +5 on the weapon
     assert.equal(g.equipUpgrade.setStars(ws.role.inventory.slots[0], 5), null);
     g.self(ws); g.sheet(ws);
-    const gain = cfg.strengthen.atkInc.slice(0, 5).reduce((a, n) => a + n, 0);
+    const gain = Math.trunc(20 * 5 * 0.291); // 900101 base attack 20, client tooltip formula
     assert.equal(atk113() - base113, gain, "S113 atk reflects the enhancement");
     assert.equal(atk380() - base380, gain, "S380 sheet atk reflects the enhancement");
   } finally { g.effects.close(); g.jump.close(); }
@@ -330,7 +357,7 @@ test("over the wire: an admin-equipped weapon is strengthened and the sheet upda
     await until(() => messages.some((b) => b.readInt32BE(2) === 722) && messages.some((b) => b.readInt32BE(2) === 380));
     const res = messages.find((b) => b.readInt32BE(2) === 722).subarray(6);
     assert.equal(res[1], 1, "strengthen succeeded over the wire");
-    assert.equal(sheetAtk() - before, cfg.strengthen.atkInc[0], "sheet atk rose by the +1 increment");
+    assert.equal(sheetAtk() - before, Math.trunc(20 * 1 * 0.291), "sheet atk rose by the +1 gain of base attack 20");
   } finally {
     for (const ws of sockets) ws.terminate();
     if (child && child.exitCode === null) { const exit = once(child, "exit"); child.kill(); await exit; }

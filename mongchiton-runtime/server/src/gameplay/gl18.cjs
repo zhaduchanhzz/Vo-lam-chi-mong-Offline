@@ -152,20 +152,29 @@ module.exports = function createGl18({
     result(ws, STATUS.REFUSED);
     state(ws);
   }
+  // Player-visible texts. Where the Mộng Chí Tôn client defines the wording it is copied verbatim
+  // (main.js `Bi[]` gl18 `low`, chunk-TT4VHDC7 a.skip / a.already). The client has no server
+  // notice table, so the rest come from the closest original source, the Võ Lâm Chi Mệnh notice
+  // table (resolved-data/volamcm-licensed/raw/bdb3a6e6/assets/notice-table.json, id in brackets).
+  // The max-thức and skip/already lines are backstops: the page checks both itself (openLearn)
+  // and always sends rows[grade].show, so only a stale or forged C767 reaches them.
   function learn(ws, target) {
     const r = ws.role,
       g = init(r);
     if ((r.level || 0) < (props.gl18RequiredLevel || 0))
+      // main.js Bi[] gl18 `low`; the client's text carries the literal 70 = props.gl18RequiredLevel.
       return refuse(
         ws,
-        "Xin lỗi, chỉ có người chơi trên cấp " + props.gl18RequiredLevel + " mới có thể luyện Giáng Long Thập Bát Chưởng.",
+        "Xin lỗi, chỉ có người chơi trên cấp " + props.gl18RequiredLevel + " mới có thể luyện Giáng Long Thập Bát Chưởng",
       );
     const want = g.grade < TOP ? stateRow(g) : null;
-    if (!want) return refuse(ws, "Đã lĩnh ngộ đủ " + TOP + " thức Giáng Long Thập Bát Chưởng.");
-    if (target !== want.show) return refuse(ws, "Không thể lĩnh ngộ vượt cấp thức này");
+    if (!want) return refuse(ws, "Giáng Long Thập Bát Chưởng đạt cấp cao nhất!"); // notice-table [1917]
+    // chunk-TT4VHDC7 a.skip ("past the next thức") / a.already ("this thức is already learned").
+    if (target > want.show) return refuse(ws, "Không thể lĩnh ngộ vượt cấp thức này");
+    if (target !== want.show) return refuse(ws, "Đã lĩnh ngộ thức này");
     const copper = want.copper | 0;
-    if ((r.copper || 0) < copper) return refuse(ws, "Không đủ đồng (cần " + copper + ").");
-    const error = take(r, [[want.item, want.itemCount | 0]]);
+    if ((r.copper || 0) < copper) return refuse(ws, "Không đủ đồng"); // notice-table [1671]
+    const error = take(r, [[want.item, want.itemCount | 0]]); // notice-table [68], kungfu-common.cjs
     if (error) return refuse(ws, error);
     r.copper -= copper;
     // Same reading as dugu.cjs: per-ten-thousand rate plus the blessing, a full bar guarantees it,
@@ -175,6 +184,9 @@ module.exports = function createGl18({
       g.grade = want.grade + 1;
       g.lucky = 0;
       result(ws, STATUS.OK);
+      // notice-table [1920] "Lĩnh ngộ [$0] Thành công!", $0 = the thức just learned. A failure
+      // stays silent: the page floats its own "Chúc phúc +N" from the Result's lucky field.
+      notice(ws, "Lĩnh ngộ [" + want.name + "] Thành công!");
     } else {
       const step = Math.max(1, Math.ceil(max * local.luckyPerFailRatio));
       const gain = Math.max(0, Math.min(step, max - g.lucky));
@@ -187,17 +199,16 @@ module.exports = function createGl18({
     const r = ws.role,
       g = init(r),
       i = slot - 1;
-    if (i < 0 || i >= unlock(g)) {
-      notice(ws, "Ô tổ hợp này chưa mở.");
-      return state(ws);
-    }
+    // A closed slot: the page gates every send on mixOpen(p) = p < unlock and defines no text for
+    // it, nor does any original notice, so the state is resent without one.
+    if (i < 0 || i >= unlock(g)) return state(ws);
     if (skill !== 0) {
       if (skill < 0 || !mixSkills.includes(skill)) {
-        notice(ws, "Võ học này không thể đưa vào tổ hợp.");
+        notice(ws, "Không thể kéo vào: Kỹ năng này không thể kết hợp với Giáng Long Thập Bát Chưởng"); // notice-table [1919]
         return state(ws);
       }
       if (local.mixNeedsLearned && !r.known?.[skill]) {
-        notice(ws, "Chưa học võ học này.");
+        notice(ws, "Bạn chưa học kỹ năng này!"); // notice-table [2493]
         return state(ws);
       }
       // A skill already in another slot moves: that is how the page swaps two slots.

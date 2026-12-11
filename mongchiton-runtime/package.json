@@ -7,7 +7,10 @@
     "start": "node server/index.cjs",
     "test": "node --test server/tests/*.test.cjs",
     "db:migrate": "node server/scripts/migrate.cjs",
-    "db:import": "node server/scripts/import-state.cjs"
+    "db:import": "node server/scripts/import-state.cjs",
+    "client:readable": "node server/scripts/deobfuscate-client.cjs",
+    "client:readable:check": "node server/scripts/deobfuscate-client.cjs --check",
+    "client:verify": "node server/scripts/verify-readable-client.cjs"
   },
   "keywords": [],
   "author": "",
@@ -17,5 +20,9 @@
     "mysql2": "^3.24.6",
     "redis": "^6.3.1",
     "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "acorn": "8.19.0",
+    "prettier": "3.10.2"
   }
 }

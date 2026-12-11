@@ -235,10 +235,15 @@ module.exports = function drops({ send, world, save, collision, notice, changed 
       ws.loot = null; a.next = t + 300;
       return true;
     }
-    if (ws.loot?.id === item.id && t < ws.loot.until) return true;
-    const tries = ws.loot?.id === item.id ? ws.loot.tries + 1 : 1;
-    if (tries > 3) { skip.add(item.id); ws.loot = null; return false; }
-    ws.loot = { id: item.id, tries, until: t + Math.min(5000, 500 + distance(r, item) * 170) };
+    // Auto-combat walks to the drop with S1135 and waits for the client's walk to bring it in range.
+    // LOCAL timing: at most 2 tries of up to 3 s each, and a try during which the player did not move
+    // at all (the client could not path there) gives the item up at once, so fighting resumes quickly.
+    const same = ws.loot?.id === item.id;
+    if (same && t < ws.loot.until) return true;
+    const stuck = same && r.x === ws.loot.x && r.y === ws.loot.y;
+    const tries = same ? ws.loot.tries + 1 : 1;
+    if (stuck || tries > 2) { skip.add(item.id); ws.loot = null; return false; }
+    ws.loot = { id: item.id, tries, x: r.x, y: r.y, until: t + Math.min(3000, 500 + distance(r, item) * 170) };
     send(ws, 1135, w => w.i16(item.x).i16(item.y));
     return true;
   }

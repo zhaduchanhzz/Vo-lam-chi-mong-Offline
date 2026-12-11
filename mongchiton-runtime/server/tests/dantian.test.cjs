@@ -137,7 +137,7 @@ const act = (op, value = 0) => new Writer().u8(op).i32(value).bytes();
 const open = (system) => new Writer().u8(system).u32(0).bytes();
 
 function harness(opts = {}) {
-  const { level = 0, lucky = 0, learnedMask = 0, slots = [], rolls = [], charLevel = 70, clock = [0], ...rest } = opts;
+  const { level = 0, lucky = 0, learnedMask = 0, slots = [], rolls = [], charLevel = 70, clock = [0], unlocked = true, tasks, ...rest } = opts;
   const packets = [];
   let saves = 0,
     changes = 0;
@@ -148,7 +148,8 @@ function harness(opts = {}) {
     level: charLevel,
     party: 2,
     inventory: { pages: 1, slots: slots.map((s) => ({ ...s })) },
-    dantian: { level, lucky, learned: learnedMask, nextActionAt: 0 },
+    dantian: { level, lucky, learned: learnedMask, nextActionAt: 0, unlocked },
+    ...(tasks ? { tasks } : {}),
   };
   const ws = { ready: true, role };
   let i = 0;
@@ -251,14 +252,43 @@ test("the three võ học groups follow the client's own tab mapping", () => {
     assert.equal(list.filter((id) => id >= 58001 && id <= 58008).length, 0);
 });
 
-test("the panel opens without any quest: open and unlocked are always 1", () => {
-  const h = harness({ level: 0 });
+test("the page stays locked until Trưởng Lão's quest 510 is handed in", () => {
+  const h = harness({ level: 0, unlocked: false, slots: [{ slot: 100, id: MAT, count: 50 }], rolls: [0] });
   h.m.handle(h.ws, C_OPEN, open(SYSTEM));
-  const s = h.state();
-  assert.equal(s.open, true);
+  let s = h.state();
+  assert.equal(s.open, true, "the tab itself exists");
+  assert.equal(s.unlocked, false, "the page prints the client's own quest text");
+  assert.equal(h.m.handle(h.ws, C_ACT, act(ACT.Upgrade)), true);
+  assert.equal(h.d.level, 0);
+  assert.equal(h.result().status, STATUS.Refused);
+  assert.equal(h.text(), create.LOCKED_TEXT);
+  assert.equal(create.LOCKED_TEXT, "Hoàn thành nhiệm vụ phụ tuyến cấp 65 có thể tu luyện cấp kế tiếp");
+  // Another quest changes nothing; 510 opens it, once.
+  assert.equal(h.m.questDone(h.ws, 508), false);
+  assert.equal(h.m.questDone(h.ws, create.QUEST), true);
+  assert.equal(create.QUEST, 510);
+  s = h.state();
   assert.equal(s.unlocked, true);
   assert.equal(s.level, 0);
   assert.equal(s.party, 0); // swirls hidden until the first level
+  assert.equal(h.m.questDone(h.ws, create.QUEST), false, "rewarded once");
+  assert.equal(h.m.handle(h.ws, C_ACT, act(ACT.Upgrade)), true);
+  assert.equal(h.d.level, 1);
+});
+
+test("a 510 completed before the gate came back opens Đan Điền at login; trained ones stay open", () => {
+  const done = harness({ unlocked: undefined, tasks: { active: {}, completed: { 510: 1 } } });
+  delete done.d.unlocked;
+  done.m.login(done.ws);
+  assert.equal(done.state().unlocked, true);
+  assert.equal(done.d.questDone, true);
+  // An admin lock after that is not overruled by the next login.
+  done.d.unlocked = false;
+  done.m.login(done.ws);
+  assert.equal(done.state().unlocked, false);
+  const trained = { dantian: { level: 2, lucky: 0, learned: 0 } };
+  assert.equal(create.init(trained).unlocked, true, "an owner keeps it");
+  assert.equal(create.init({}).unlocked, false, "a new character needs the quest");
 });
 
 test("C 740 for another system is not consumed, C 742 with a bad length throws", () => {
@@ -330,12 +360,12 @@ test("upgrade is refused without materials, past the top, and below the level ga
   const broke = harness();
   broke.m.handle(broke.ws, C_ACT, act(ACT.Upgrade));
   assert.equal(broke.result().status, STATUS.Refused);
-  assert.match(broke.text(), /Không đủ Bích Linh Đơn/);
+  assert.equal(broke.text(), "Số lượng [Bích Linh Đơn] của bạn không đủ", "notice-table [68]");
   assert.equal(broke.d.level, 0);
 
   const maxed = harness({ level: cfg.top, slots: [{ slot: 100, id: MAT, count: 9999 }] });
   maxed.m.handle(maxed.ws, C_ACT, act(ACT.Upgrade));
-  assert.match(maxed.text(), /cấp cao nhất/);
+  assert.equal(maxed.text(), "Cấp Đan Điền đã đạt cấp cao nhất, không cần nâng cấp tiếp", "notice-table [1754]");
   assert.equal(maxed.count(MAT), 9999);
 
   const young = harness({ charLevel: 10, slots: [{ slot: 100, id: MAT, count: 9999 }] });
@@ -350,7 +380,8 @@ test("a second action inside the 500 ms window is refused", () => {
   h.m.handle(h.ws, C_ACT, act(ACT.Upgrade));
   assert.equal(h.d.level, 1);
   h.m.handle(h.ws, C_ACT, act(ACT.Upgrade));
-  assert.match(h.text(), /Đợi thao tác/);
+  assert.equal(h.text(), "", "the throttle has no original text: result packet only");
+  assert.equal(h.result().status, STATUS.Refused);
   assert.equal(h.d.level, 1);
   clock[0] += 500;
   h.m.handle(h.ws, C_ACT, act(ACT.Upgrade));
@@ -370,7 +401,7 @@ test("learning one võ học costs a pill, sets its bit and grants the skill", (
 test("learning is refused above the current Đan Điền level, twice over, or unknown", () => {
   const tooHigh = harness({ level: 2, slots: [{ slot: 100, id: PILL, count: 2 }] });
   tooHigh.m.handle(tooHigh.ws, C_ACT, act(ACT.Learn, 58005));
-  assert.match(tooHigh.text(), /Đan Điền cấp 5/);
+  assert.equal(tooHigh.text(), "Cấp Đan Điền quá thấp không thể học võ công này, hãy tăng cấp trước", "notice-table [1479]");
   assert.equal(tooHigh.count(PILL), 2);
 
   const again = harness({ level: 8, learnedMask: 1, slots: [{ slot: 100, id: PILL, count: 2 }] });
@@ -380,7 +411,8 @@ test("learning is refused above the current Đan Điền level, twice over, or u
 
   const bogus = harness({ level: 8, slots: [{ slot: 100, id: PILL, count: 2 }] });
   bogus.m.handle(bogus.ws, C_ACT, act(ACT.Learn, 52001));
-  assert.match(bogus.text(), /không hợp lệ/);
+  assert.equal(bogus.text(), "", "an unknown skill id is refused without an invented text");
+  assert.equal(bogus.result().status, STATUS.Refused);
 
   const noPill = harness({ level: 8 });
   noPill.m.handle(noPill.ws, C_ACT, act(ACT.Learn, 58001));
@@ -436,7 +468,7 @@ test("init clamps a corrupt or hand-edited role", () => {
   assert.equal(r.dantian.lucky, 0);
   assert.equal(r.dantian.learned, (1 << cfg.top) - 1);
   const fresh = {};
-  assert.deepEqual(create.init(fresh), { level: 0, lucky: 0, learned: 0, nextActionAt: 0 });
+  assert.deepEqual(create.init(fresh), { level: 0, lucky: 0, learned: 0, nextActionAt: 0, unlocked: false });
 });
 
 test("login pushes the state so the tab is populated before it is opened", () => {

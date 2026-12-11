@@ -23,8 +23,10 @@ refuse it. All integers are big-endian, like the rest of the protocol (`network/
 | 6 | — | unseal (mở phong ấn) |
 | 7 | `i32 roleId` | inspect another player |
 
-- **S781 state**: `u8 have` · `i32 id` · `i32 progress` · `i32 level` · `i32 levelMax` · `i32 luck` ·
-  `u8 use` · `u8 attr` · `u8 unsealed` · `u8 nowKf` · `i32 skill` · `u8 needUpgrade`
+- **S781 state** (30 bytes, reader `xe`): `u8 have` · `i32 id` · `i32 progress` · `i32 level` ·
+  `i32 levelMax` · `i32 luck` · `u8 use` · `u8 attr` · `u8 unsealed` · `u8 nowKf` · `i32 skill` ·
+  `u8 needUpgrade`. `level` is the current row id and `levelMax` the last row id of the current grade
+  (see "Progression" below); `progress` counts toward the row's `mastery`.
 - **S782 result**: `u8 op` · `u8 status` · `u8 next` · `i32 value`
 - **S783 view**: `u32 roleId` · `str name` · `i32 id` · `i32 progress` · `i32 level` · `i32 levelMax` ·
   `u8 use` · `u8 attr` · `u8 unsealed` · `i32 atk`
@@ -65,8 +67,8 @@ refuse it. All integers are big-endian, like the rest of the protocol (`network/
 
 - The client opens the panel by sending op 1 on all three; answer with the state packet or the panel
   closes itself.
-- `levelMax` for Ám khí is `hidden[grade].mastery`; `props.xiaoStonePoints` (50) is how much one
-  Đá Tăng Tốc adds, and `props.hiddenTriggerCount` / `props.hiddenAttack` drive the proc.
+- `levelMax` for Ám khí is the last row id of the current grade, not `mastery` (corrected below under
+  "Progression"); `props.xiaoStonePoints` (50) is how much one stone adds.
 - Upgrade costs are per-row in the table: Ám khí uses `upCopper`, `upZhenqi`, `upGoodsId`,
   `upGoodsCount`, `upRate`, `upMinCnt`, `upMaxCnt`; the bow uses `copper`, `goodsId`, `goodsCount`,
   `rate`, `upMin`, `upMax`; Ống Tiêu uses `copper`, `goodsId`, `goodsCount`, `successRate`,
@@ -128,8 +130,10 @@ Sizes are the whole body including the leading `u8 op`.
 | 100 grant | — | 1 |
 
 - Ám khí **op 5** (`hiddenAttr`) and **op 6** (`hiddenUnseal`) are not wired to any button in this
-  build's panel; only the store exposes them. Op 5 takes no argument, so it is a toggle of the
-  `attr` flag the state packet reports.
+  build's panel; only the store exposes them. Op 5 takes no argument; the module treats it as the
+  one-way activation of the `attr` flag the state packet reports (the client's `attrOk`: "+1000"
+  hidden attack). Its original condition was not captured, so it has none here; a second op 5 is
+  refused with status 2.
 - Ám khí **op 3** is a *mode*, not a count: the "tu luyện" button sends 1 and the "dùng hết" button
   sends 2. (The Ống Tiêu equivalent really is a count — its button sends
   `Math.max(1, store.count(xiaoStone))`.)
@@ -174,7 +178,7 @@ and the Cung tab until `bow.id > 0`.
 - The panel's own hint is "Nâng cấp thất bại sẽ tăng điểm may mắn", and on closing it reminds the
   player that the luck is kept (`luckKept`). Luck therefore accumulates on failure and persists.
 - `status`: 1 success, 0 failure; the module uses 2 for "refused". The auto-upgrade loops retry every
-  300 ms while Ám khí reports `next === 2`, the Cung reports `status === 0`, and the Ống Tiêu reports
+  500 ms (`$t = 0x1f4` in `chunk-X7RXBXQZ.js`; the module's throttle is 400 ms, under it) while Ám khí reports `next === 2`, the Cung reports `status === 0`, and the Ống Tiêu reports
   `state === 2 && next === 2` on its *state* packet. A failed upgrade must therefore leave the
   mastery and `needUpgrade` flags untouched, or the auto loop stops.
 - Ống Tiêu `state`: 0 none, 1 training, 2 mastery full (only 2 opens the upgrade window).
@@ -184,32 +188,94 @@ and the Cung tab until `bow.id > 0`.
 The table gives the numbers, not the rules, so these are this server's own balance, flagged in the
 code the same way the EXP and respawn formulas are:
 
-1. **Luck**: `chance = min(10000, rate + min(luck, cap))`; a failure adds `max(1, gain)` luck, capped
-   at `cap`; success resets it. Columns used — Ám khí `upRate` / `upMinCnt` / `upMaxCnt * 5`, Cung
-   `rate` / `upMin` / `upMax`, Ống Tiêu `realRate` / `minLucky` / `maxLucky`. There is no
-   guaranteed-success pity.
-2. **Ám khí proc damage**: `max(1, floor(attack * coef / 1000))`, with `props.hiddenTriggerCount`
-   (1000, per ten-thousand) as the trigger chance, `attackTargets` as the target cap and `coolMs` as
-   the cooldown. `props.hiddenAttack` (8888) is the original table's reference attack; the local
-   curve does not use it except as the divisor for the inspect packet's display `atk`
-   (`floor(hiddenAttack * coef / 10000)`).
-3. **S781 `level` / `levelMax`**: the train window shows `level/levelMax` while the upgrade window
-   shows `progress/mastery`. The module keeps one counter and reports it in both pairs.
-4. **Cung "dùng Thần"**: 1 × Long Thú Cân (Thần) (9393) plus the row's copper for a guaranteed step.
+1. **Cung / Ống Tiêu luck**: `chance = min(10000, rate + min(luck, cap))`; a failure adds
+   `max(1, gain)` luck, capped at `cap`; success resets it. Columns used — Cung `rate` / `upMin` /
+   `upMax`, Ống Tiêu `realRate` / `minLucky` / `maxLucky`.
+2. **Ám khí luck is count-based (INFERRED, 2026-12-11)**. The upgrade window draws
+   `luckBar.set(min(luck, upMaxCnt*5), upMaxCnt*5)`, so the bar's unit is one failed attempt = 5 luck.
+   The module reads `upMinCnt` / `upMaxCnt` as failure counts: no attempt succeeds before `upMinCnt`
+   failures, the attempt after `upMaxCnt` failures (a full bar) always succeeds, and the attempts in
+   between roll `upRate / 10000`. A failure adds 5 luck; a success resets it. The bow page says the
+   same of its own bar ("May mắn đạt 2500 sẽ thành công"). Nothing from the original server confirms
+   the rule; it is the reading that fits the client's bar. Example: grade 3 (`upMinCnt` 50,
+   `upMaxCnt` 70) never succeeds in the first 50 tries and always by the 71st.
+3. **Ám khí proc** (`weapon.fire`, called by `gameplay.cjs` `anqiProc` after every attack that lands):
+   needs the ám khí switched on (`use`), level 14 and the row's `coolMs` since the last throw; rolls
+   `tribLv / 10000` (the row's own trigger chance, 10% at row 1, 44% at row 28). Targets: the attacked
+   one first, then the nearest monsters or hostile players within `attackDis`, up to `attackTargets`.
+   Guards (2456, 2457) and training dummies are never extra targets. Damage is the client's own
+   display formula `At()`: `round(atk * coef / 10000)` with the character's attack, `+1000` attack once
+   op 5 is active (the client's `attrOk` text), `× 1.1` once unsealed (LOCAL, see 6). In PvP the shot
+   ignores defence (`pvp.hit(..., {pure: true})`), because it is a separate weapon hit with its own
+   formula. Each throw adds 1 training progress (with carry-over) and counts kills for achievements
+   childKind 61 / 62.
+4. **Ám khí status effects** (`HIDDEN_BUFF_RULES`, LOCAL numbers; names, icons and texts are
+   `weapon.json` `buffs`): 5001 Trì slows movement ×0.7 for 4 s, 5002 Ma Mộc slows attack speed ÷1.3
+   for 4 s, 5003–5006 bleed 5 / 7 / 9 / 11 % of the shot's damage per second for 5 s (S109 with the
+   DOT flag 64, which the client draws with `landDot`).
+5. **Cung "dùng Thần"**: 1 × Long Thú Cân (Thần) (9393) plus the row's copper for a guaranteed step.
    The table carries no cost for that button.
-5. **Ám khí unseal**: 1 × Đá Mở Khóa Ám Khí (9654). The item exists in `weapon.json`'s `items`, the
-   cost does not.
-6. **Arrows**: op 4 moves the whole bag stack of that arrow id into the quiver slot and op 5 returns
+6. **Ám khí unseal (op 6)**: 1 × Đá Mở Khóa Ám Khí (9654), only from grade 7 (Khổng Tước Linh), as the
+   captured item text says. The size of its "Cuồng Phong" bonus was never captured: LOCAL +10% ám khí
+   damage.
+7. **Bia Thần Kỳ (9107)**: from grade 3 up, one piece replaces the whole Bia Ám Khí cost of one
+   attempt when Bia Ám Khí + Nguyên liệu cao cấp are short (LOCAL reading of the captured item text).
+   The panel only counts `upGoodsId + 9298` when it colours the cost, so it still shows red then.
+8. **Arrows**: op 4 moves the whole bag stack of that arrow id into the quiver slot and op 5 returns
    it; the original per-shot consumption is not captured.
 
-### Items still missing from `inventory.cjs`
+### Material sources
 
-`1201`, `1227`, `9104`, `9105`, `9141` and `9142` already exist in the catalog, so Ám khí training,
-Ám khí upgrades, Cung upgrades and Ống Tiêu training all work today. These do not exist yet, so the
-paths that need them refuse with "Không đủ …" until someone adds definitions: `9107` (Bia Thần Kỳ),
-`9298` (Nguyên liệu cao cấp), `9393` (Long Thú Cân Thần), `9654` (Đá Mở Khóa Ám Khí), the 18 arrows
-`31101`–`31306`, the 7 bí kíp, the 8 bow items `114101`–`114801` and the 7 flute items
-`118101`–`118701`.
+Every material and weapon item now exists in the catalog (`9104`, `9105`, `9107`, `9141`, `9142`,
+`9298`, `9393`, `9654`, the arrows, bí kíp, bow and flute items). Where they come from is LOCAL:
+`server/data/drop-rules.json` drops Đá Ám Khí (9105) from level-14 monsters, Bia Ám Khí (9104) from
+level 30, and Bia Thần Kỳ (9107, level 40) and Đá Mở Khóa Ám Khí (9654, level 70) from bosses only.
+No original drop table was captured.
+
+## Progression (S781 `level` / `levelMax`, the "Nâng cấp" button)
+
+The 28 ám khí rows are 7 grades × 4 rows; the name changes with the grade. Read from the panel
+(`chunk-X7RXBXQZ.js`, class `Bt` `renderLevel`):
+
+- The train window shows `level / levelMax` and `progress / mastery`.
+- The upgrade button is enabled only when `level === levelMax && progress === mastery && level < 28`.
+- The upgrade window's "next" is `hiddenNext`: the **first row of grade + 1**, not `id + 1`.
+
+So the server reports `level` = current row id and `levelMax` = last row id of the grade. Training
+(op 3, Đá Ám Khí, 50 points each) fills a row and carries the rest into the next row of the same
+grade; at the grade's last row it stops at `mastery` (the bottleneck, notice [170]). `needUpgrade`
+is 1 there. Op 4 then rolls the count-based luck above and on success moves to the first row of the
+next grade with progress 0.
+
+## Server texts (notices)
+
+The client carries only three ám khí texts of its own: the level refusal (`chunk-TSEFZ7XH` 0x32c,
+"Người chơi cấp 14 trở lên mới có thể nhận được Ám Khí"), `upOk` and `attrOk`, which it prints
+itself. Everything else the server says comes from the closest original source, the Võ Lâm Chi Mệnh
+notice table (`resolved-data/volamcm-licensed/raw/bdb3a6e6/assets/notice-table.json`), by id:
+[62] top grade, [63] training full, [65] training done, [66] copper, [67] chân khí, [68] item,
+[70] ám khí acquired, [71] failed upgrade, [72] not trained to the limit, [170] bottleneck reached,
+[171] row up. Refusals with no original text (op 100, not owned, throttled) get S782 status 2 and no
+message.
+
+The bow page uses the same rules. The client prints its own `upOk` ("Thăng cấp cung tiễn thành
+công!") for an upgrade's status 1, so the server sends no success notice. It does print `notArrow`
+("Vật phẩm này không phải cung tiễn", also notice [1747]) for an item that is not an arrow. The other
+bow texts come from the notice table: [1739] no bow, [1742] top step, [66]/[67]/[68] short of copper,
+chân khí or an item (also used by the flute), [1738] bag full when taking arrows out, [1463] learning
+a tiễn thuật with no bow, [1465] tiễn thuật already learned, [3785] the bow step allows no more tiễn
+thuật, [1466] tiễn thuật learned, and [1746] "Bạn nhận được $0" when a cung or ống tiêu item is used.
+Two quiver refusals (slot already loaded, that arrow already loaded) have no original text and are
+marked LOCAL. A malformed slot, an unknown tiễn thuật id or an unknown op get S786 status 2 only. A
+bow item never gives a first bow, because that comes only from quest 509. With no bow it is refused
+with [1739] and stays in the bag, and below level 60 it is refused with the level text.
+
+## Hits: S109 field order
+
+Every attack result, the ám khí shot included, is S109 in the order the client's reader
+(`rulh` chunk) takes it: `u32 attacker` · `u32 target` · `i32 skill` · `i32 dmg` · `u8 flags` ·
+`i32 hp` (21 bytes). Flags: 1 crit, 2 miss, 4 dead, 8 jump, 16 pure, 32 silent, 64 damage-over-time.
+`server/src/combat/attack-packet.cjs` is the one writer (`writeAttack`) every sender uses.
 
 ## Integration checklist
 
@@ -256,11 +322,11 @@ the socket. `weapon.handle` re-checks every size itself, so the two have to stay
   `atkScale` / `defScale` are percentages in the table and are left for the caller to apply.
 - `weapon.use(ws, item)` claims the bow and flute items (`114x01`, `118x01`) and grants the weapon;
   chain it from the inventory item-use path like `useMount`.
-- `weapon.grant(r, 'hidden'|'bow'|'xiao', id)` is the hook for the Ám khí quest reward and for the
-  admin panel.
-- `weapon.fire(ws, attack, targetIds)` rolls the Ám khí proc, sends S792 and returns
-  `{level, damage, targets, range, buffs}` for the caller to apply; `weapon.bowFire(ws, {kind, skill,
-  x, y, target})` just sends S793. Neither touches HP on its own.
+- `weapon.grant(r, 'hidden'|'bow'|'xiao', id)` is the pure grant the admin panel uses;
+  `weapon.questDone(ws, taskId)` (wired to `tasks.cjs` `onComplete`) is the quest 508 / 509 reward.
+- `weapon.fire(ws, {atk, primary, others})` rolls the Ám khí proc, sends S792 and returns
+  `{row, skill, damage, targets, buffs}` for the caller to apply (`gameplay.cjs` `anqiProc`);
+  `weapon.bowFire(ws, {kind, skill, x, y, target})` just sends S793. Neither touches HP on its own.
 
 **5. Admin panel fields** (`admin/actions.cjs`, each `{run, live}`, errors via `AdminError`)
 
@@ -274,20 +340,22 @@ the socket. `weapon.handle` re-checks every size itself, so the two have to stay
 After an edit the `live` half should re-send the states: `weapon.state(ws)` sends S795, S794 and all
 three state packets in one go.
 
-## Quest gates are not enforced on this server
+## Quest gates (since 2026-12-11: as in the original)
 
 The captured table says the first ám khí comes from a quest (`hidden[].method`:
-"Nhiệm vụ ở [Trưởng Lão] nhận được"). Only one quest exists in the captured catalog
-(`server/data/tasks.json`), so enforcing that would make the whole system permanently unreachable
-here. `weapon.cjs` therefore grants grade 1 as soon as the character reaches level 14 (at login,
-and through `gameplay/unlocks.cjs` the moment the level is reached), and only then — a grade already
-earned is never reset. Granting on the request op alone does not work: the panel refuses the tab
-while S781 reports "not owned" and only sends op 1 once a tab is open. The first bow is handled the
-same way at level 60, because the panel's own tip says it came from the cấp-60 side quest
-("Hoàn thành nhiệm vụ phụ tuyến cấp 60 có thể nhận được Cung tên"). See `docs/FEATURE-UNLOCKS.md`.
+"Nhiệm vụ ở [Trưởng Lão] nhận được"), and the panel's tips name a level-14 and a level-60 side quest.
+The publisher catalog (`server/data/tasks.json`) has both at Trưởng Lão (NPC 1724, Tương Dương):
+**508 "Sát thủ bóng tối"** (level 14) and **509 "Thần Tiễn Xạ Nhật"** (level 60), each with an empty
+reward list because the reward is the weapon. Handing 508 in grants ám khí 1 (Kim Tiền Tiêu),
+switched on, with notice [70]; 509 grants bow 1 (Long Thiệt Cung). A completed quest found at login
+is rewarded once. Until then S781 / S785 report "not owned" and the panel shows its original text.
+The earlier level grant and the client text patches are gone (`docs/FEATURE-UNLOCKS.md`).
 
-The **level gates stay**, because they are captured and they are the progression worth keeping:
-ám khí 14, cung 60, ống tiêu 68. Below the gate the state packet still reports "not owned", so the
-panel behaves exactly as the original does for a character who has not qualified yet.
+Characters who already own a weapon keep it, and the quest does not replace it. Each part records
+`questDone` once handled, so an admin removal is not overruled at the next login. The admin panel's
+`weapon` action grants, edits or removes ám khí and bow directly.
+
+The **level gates stay**: ám khí 14, cung 60, ống tiêu 68. Op 100 (the page's GM-only "Thử nghiệm"
+button) is refused on all three tabs; there is no GM session on the game socket.
 
 Better bows and the flutes are still acquired by using their own items, as in the original.

@@ -8,7 +8,9 @@ function attackSpeed(r) {
       Number.isSafeInteger(r.attackSpeedBonus) ? r.attackSpeedBonus : 0,
     );
   if(r.mounts)speed+=require("../gameplay/mounts.cjs").bonuses(r)[7];
-  if ((r.combat?.effects?.[53019]?.until || 0) > Date.now()) speed /= 1.3;
+  // 53019 and the ám khí status 5002 "Ám Khí Ma Mộc" (its 1.3 is a LOCAL value, weapon.cjs).
+  const slowed = (id) => (r.combat?.effects?.[id]?.until || 0) > Date.now();
+  if (slowed(53019) || slowed(5002)) speed /= 1.3;
   return Math.max(1, Math.min(65535, Math.floor(speed)));
 }
 function cooldown(r, def) {

@@ -96,9 +96,17 @@ Rows whose `childKind` has no evaluator (40/41) are **inert**: they report 0 pro
 complete, as marked in each row's `note`. They stay that way until the server tracks PvP-kill / siege
 state.
 
+The table above is the early LOCAL enum; `CONDITIONS` in `achievements.cjs` now follows the 157-row
+publisher catalog's own codes, and its comments are the reference. Since 2026-12-11 the two ám khí
+rows count real kills: **childKind 61** (5135 "Dùng ám khí tiêu diệt 500 con quái") reads
+`role.weapon.hidden.kills` and **childKind 62** (5137 "Dùng ám khí đánh bại 50 người chơi") reads
+`role.weapon.hidden.pvpKills`. Both are counted by `gameplay.cjs` `anqiProc` when an ám khí hit or
+its bleed (buffs 5003–5006) finishes the target; training dummies do not count.
+
 ## Behaviour
 
-- Progress is folded in on login (silently, no toast — catches up a high-level character), on the 5 s
+- Progress is folded in on login (silently, no toast — catches up a high-level character; app.cjs runs
+  it once per socket at the first scene-ready C2, not on the C2 that follows every scene change), on the 5 s
   `tick`, and before answering Info. A newly completed achievement awards its `point` immediately and
   pushes **S582** (one toast). Its reward **title** string is recorded on `role.achievements.titles`,
   and if a danh-hiệu definition shares that name it is also added to `role.titlesGranted` so it shows on
