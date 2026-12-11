@@ -59,6 +59,8 @@ browser, in their own logged-in tab; the importer only reads the file the helper
    `node server/scripts/import-item-defs.cjs bundle --out capture-paste.js`
    (default list: the 2036 equipment ids of the publisher catalog; `--zero-only` limits it to the ids
    that still have no stats here, `--all-kinds` asks for every publisher id, ~4500).
+   `capture-paste.js` and the downloaded `item-def-capture-*.json` are gitignored scratch files; only
+   `resolved-data/captured/item-defs.json` is meant to be committed.
 2. Log in to the original game in your browser as usual and wait until your character is in the world.
 3. Open DevTools (F12) → Console, paste the whole of `capture-paste.js`, press Enter, then run
    `__itemDefCapture.start()`. Leave the tab open (a background tab is fine). ~2000 ids take 3–4 minutes.
@@ -114,6 +116,7 @@ tự gửi mỗi khi gặp vật phẩm lạ — không di chuyển, không mua 
 
 1. Trong thư mục `mongchiton-runtime/`, chạy:
    `node server/scripts/import-item-defs.cjs bundle --out capture-paste.js`
+   (file `capture-paste.js` và file `item-def-capture-*.json` tải về đã nằm trong `.gitignore`, không bị commit.)
 2. Đăng nhập game gốc bằng trình duyệt như bình thường, chờ nhân vật vào bản đồ.
 3. Bấm F12 → tab **Console**, dán toàn bộ nội dung file `capture-paste.js`, nhấn Enter, rồi gõ
    `__itemDefCapture.start()` và Enter. Để nguyên tab (chạy nền được). Khoảng 3–4 phút cho ~2000 món;

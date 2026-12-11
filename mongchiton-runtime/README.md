@@ -122,6 +122,7 @@ Mọi script đều nằm trong `server/scripts/`. `migrate`, `import-state` và
 | `decode-chunk.cjs <chunk.js> [n]` | Giải mã bảng chuỗi của một chunk client đã bị làm rối, in ra JSON chỉ số → chuỗi (xem [`docs/CLIENT-CHUNKS.md`](docs/CLIENT-CHUNKS.md)) |
 | `deobfuscate-client.cjs [--check]` (`npm run client:readable`) | Regenerates the readable client `client-readable/v/7c1bebf98598/src/**` from the mirror (strings inlined, formatted, deterministic); `--check` fails on drift ([`docs/CLIENT-CHUNKS.md`](docs/CLIENT-CHUNKS.md)) |
 | `verify-readable-client.cjs` (`npm run client:verify`) | Proves every readable file equivalent to the obfuscated original: its own string decoder, AST equality, same imports/exports, no decoder left, manifest hashes |
+| `import-item-defs.cjs ids\|bundle\|import\|report` | Item stats capture (D3): prints the ids to ask for, bundles the browser helper `capture-item-defs.browser.js` for the operator to paste into their own logged-in tab of the original game, validates and imports the downloaded S240/S1442 capture into `resolved-data/captured/item-defs.json`, and reports coverage ([`docs/ITEM-STATS-CAPTURE.md`](docs/ITEM-STATS-CAPTURE.md)). The paste bundle and the downloaded capture are gitignored |
 
 <a id="admin-panel"></a>
 
@@ -261,6 +262,12 @@ Tắt game server và sao lưu file state trước khi nạp.
 - **Ám khí fires in combat**: every landed attack may throw it (`tribLv/10000`, `coolMs`, `attackDis`, `attackTargets`); damage is the client's `round(atk × coef / 10000)`, pure in PvP; S792 + S109 with the ám khí skill id; status effects 5001-5006 with LOCAL durations, slows and bleed. Kills feed achievements 5135 / 5137 (childKind 61 / 62).
 - **Materials (LOCAL drops)**: Đá Ám Khí from level 14, Bia Ám Khí from 30, Bia Thần Kỳ and Đá Mở Khóa Ám Khí from bosses (`server/data/drop-rules.json`).
 - Docs: `PROTOCOL-BINH-KHI.md`, `FEATURE-UNLOCKS.md`, `PROTOCOL-DAN-DIEN.md`, `PROTOCOL-THANH-TUU.md`.
+
+**2026-12-11: review fixes for this wave**
+- **Bow and Đan Điền texts (D4)**: the bow no longer sends its own "upgraded" notice next to the client's `upOk`. Its refusals, and those of Đan Điền, now use the client's `notArrow` or the Võ Lâm Chi Mệnh notice-table text ([1739], [1742], [66]/[67]/[68], [1738], [1463], [1465], [1466], [3785], [1746]; Đan Điền [1754], [1479], [68]). Texts with no original are marked LOCAL or replaced by a bare refusal (`PROTOCOL-BINH-KHI.md`, `PROTOCOL-DAN-DIEN.md`).
+- **Bow item (D1)**: using a cung item (C260 or C261) only upgrades a bow the character already has. The first bow still comes only from quest 509, and an item used below level 60 is refused and kept.
+- **Tests**: `protocol.test.cjs` polls for each reply instead of sleeping a fixed 40 ms. The capture helper test now checks pacing: at least 500 ms between ticks, batches of at most 64, one DefAsk per tick and none while one is unanswered.
+- **Capture scratch files** (`capture-paste.js`, `item-def-capture-*.json`) are gitignored. The README script table lists `import-item-defs.cjs`.
 
 **2026-12-11: Giáng Long Thập Bát Chưởng texts and MP cost**
 - **Original texts only** (`gameplay/gl18.cjs`): every server notice of the tab is now the original wording. The level gate is the client's own `Bi[]` text with no trailing period. `a.skip`/`a.already` come from chunk-TT4VHDC7. The rest (max thức, not enough copper, not enough Bí Kíp, the two tổ hợp refusals) come from the Võ Lâm Chi Mệnh notice table, because the Mộng Chí Tôn client defines no text for them. A success now sends notice-table 1920 `Lĩnh ngộ [<thức>] Thành công!`. A closed mix slot, which the page never sends, gets no invented text, only S772. Sources are listed per string in `docs/PROTOCOL-DOC-CO.md`.

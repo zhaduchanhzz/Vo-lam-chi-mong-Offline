@@ -76,9 +76,14 @@ test('the captured-items loader validates rows and degrades gracefully', () => {
 });
 
 // Runs the browser helper in a sandbox. The fake game socket answers every DefAsk with this server's
-// own handler; 999999 is an id nobody defines.
-function runHelper(ids, { batch = 3 } = {}) {
-  const sent = [], listeners = [], storage = new Map(), downloads = [];
+// own handler; 999999 is an id nobody defines. The sandbox's setTimeout records every delay the helper
+// asks for and runs the callback on the next turn; `lag` holds each answer back for that many of those
+// timer callbacks, so the helper's ticks see a request still in flight. `trace` logs every DefAsk with
+// the timer callback it went out in and whether an earlier one was still unanswered.
+function runHelper(ids, { batch = 3, interval = 500, lag = 0 } = {}) {
+  const sent = [], listeners = [], storage = new Map(), downloads = [], delays = [], trace = [];
+  const held = [];   // [{ left, packets }]: answers not delivered yet
+  let timerRun = 0;
   const ws = { addEventListener: (t, fn) => { if (t === 'message') listeners.push(fn); } };
   const deliver = (packets) => {
     const frames = packets.filter(p => p.id === 240 || p.id === 1442).map(p => { const h = Buffer.alloc(6); h.writeUInt16BE(p.b.length + 6); h.writeInt32BE(p.id, 2); return Buffer.concat([h, p.b]); });
@@ -90,7 +95,12 @@ function runHelper(ids, { batch = 3 } = {}) {
     send(id, fn) {
       const bytes = []; const w = { u8: v => { bytes.push(v & 255); return w; }, i32: v => { const b = Buffer.alloc(4); b.writeInt32BE(v); bytes.push(...b); return w; } };
       fn(w); sent.push({ id, body: Buffer.from(bytes) });
-      if (id === wire.DEF_ASK) { const b = Buffer.from(bytes); const asked = []; for (let i = 0; i < b[0]; i++) asked.push(b.readInt32BE(1 + i * 4)); setImmediate(() => deliver(answer(asked))); }
+      if (id === wire.DEF_ASK) {
+        const b = Buffer.from(bytes); const asked = []; for (let i = 0; i < b[0]; i++) asked.push(b.readInt32BE(1 + i * 4));
+        trace.push({ timer: timerRun, inFlight: held.length > 0 });
+        if (lag > 0) held.push({ left: lag, packets: answer(asked) });
+        else setImmediate(() => deliver(answer(asked)));
+      }
       return true;
     },
     flush() {},
@@ -101,20 +111,29 @@ function runHelper(ids, { batch = 3 } = {}) {
     document: { querySelectorAll: () => [], createElement: () => ({ click() { downloads.push(this.href); } }) },
     URL: { createObjectURL: blob => blob, revokeObjectURL() {} }, Blob: class { constructor(parts) { this.text = parts.join(''); } },
     btoa: s => Buffer.from(s, 'binary').toString('base64'), TextDecoder, DataView, Uint8Array, ArrayBuffer, JSON, Object, Math, Number, Set, Map, Date, Error, String,
-    setTimeout: fn => { setImmediate(fn); return 1; }, clearTimeout() {},
+    setTimeout: (fn, ms) => {
+      delays.push(ms);
+      setImmediate(() => {
+        timerRun++;
+        for (const h of held.splice(0)) if (--h.left <= 0) deliver(h.packets); else held.push(h);
+        fn();
+      });
+      return 1;
+    },
+    clearTimeout() {},
   };
   ctx.window.__proto__ = ctx;
   vm.createContext(ctx);
   vm.runInContext(importer.bundle(ids), ctx);
   const api = ctx.window.__itemDefCapture;
-  api.start(undefined, { batch, interval: 500 });
+  api.start(undefined, { batch, interval });
   return new Promise((resolve) => {
-    const wait = () => (api.running ? setTimeout(wait, 5) : resolve({ sent, downloads, vlcm, api }));
+    const wait = () => (api.running ? setTimeout(wait, 5) : resolve({ sent, downloads, vlcm, api, delays, trace }));
     wait();
   });
 }
 
-test('the browser helper only sends DefAsk, paces itself and downloads an importable capture', async () => {
+test('the browser helper only sends DefAsk, in batches of at most `batch`, and downloads an importable capture', async () => {
   const ids = [101111, 103111, 60800, 114801, 999999];
   const { sent, downloads, vlcm } = await runHelper(ids);
   assert.ok(sent.length >= 2);
@@ -134,6 +153,21 @@ test('the browser helper only sends DefAsk, paces itself and downloads an import
   assert.deepEqual(items.map(d => d.id), [60800, 101111, 103111, 114801]);
   assert.equal(items.find(d => d.id === 101111).attack, 35);
   assert.deepEqual(items.find(d => d.id === 101111).optMax, [7, 0, 8, 0, 0, 15, 5]);
+});
+
+test('the helper clamps its pace: >= 500 ms between ticks, <= 64 ids, one DefAsk per tick, none while one is unanswered', async () => {
+  const ids = [...defById.keys()].slice(0, 130);
+  assert.equal(ids.length, 130);
+  const { sent, delays, trace } = await runHelper(ids, { batch: 999, interval: 10, lag: 2 });
+  assert.ok(sent.every(p => p.id === 1663));
+  assert.ok(delays.length > sent.length, 'answers held back make the helper wait some ticks');
+  assert.ok(delays.every(ms => ms >= 500), 'interval 10 is clamped to MIN_INTERVAL 500: ' + delays.filter(ms => ms < 500));
+  assert.equal(Math.max(...sent.map(p => p.body[0])), 64, 'batch 999 is clamped to the client cap of 64');
+  assert.equal(sent.reduce((n, p) => n + p.body[0], 0), 130, 'every id asked once');
+  const perTimer = new Map();
+  for (const t of trace) perTimer.set(t.timer, (perTimer.get(t.timer) || 0) + 1);
+  assert.ok([...perTimer.values()].every(n => n === 1), 'at most one DefAsk per tick');
+  assert.ok(trace.every(t => !t.inFlight), 'no DefAsk goes out while the previous one is unanswered');
 });
 
 test('the importer merges into the captured file and refuses a capture whose layout does not parse', () => {
