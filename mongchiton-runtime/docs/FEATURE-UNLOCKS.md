@@ -64,13 +64,15 @@ nobody answers. Add an id to `FEATURE` in `unlocks.cjs` when its system exists.
 
 ## Client patches (`server/src/client-patches.cjs`)
 
-The mirror under `client/` is never edited. The static handler in `app.cjs` passes every text file
-served from the CDN mirror through `apply()` right after the domain rewrite. Each patch is an
-exact-string replacement keyed by the file's path under `client/cdn-mct.tepaylink.vn/h5/` and must
-match exactly once; if any patch of a file does not, the whole file is served unpatched and one
+The mirror under `client/` and its readable copy `client-readable/` are never edited. The static
+handler in `app.cjs` passes every text file served for the CDN through `apply()` right after the
+domain rewrite. For client JS, that is the readable form by default (`CLIENT_READABLE=0`: the
+obfuscated one); a patch may set `variant: 'readable'` or `'original'` to apply to one form only.
+Each patch is an exact-string replacement keyed by the file's path under
+`client/cdn-mct.tepaylink.vn/h5/` (also for the readable copy) and must match exactly once; if any patch of a file does not, the whole file is served unpatched and one
 warning is logged (`[client-patches] <file>: <id> (khớp N lần, cần đúng 1) …`). `CLIENT_PATCHES=0`
-disables the layer. Patched responses carry `Cache-Control: no-cache` and an `ETag` of the patched
-bytes (304 on `If-None-Match`).
+disables the layer. Every text response carries `Cache-Control: no-cache` and an `ETag` of the
+bytes served, patched or not (304 on `If-None-Match`; docs/CLIENT-CHUNKS.md).
 
 **The patch list is empty since 2026-12-11.** The five patches that rewrote the quest copy into
 level copy (`anqi-tip`, `bow-tip`, `anqi-view-none`, `dantian-tip`, `dantian-guide`) were removed

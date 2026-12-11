@@ -25,9 +25,59 @@ const { newTicket, TICKET_LENGTH } = require("./auth/portal.cjs");
 let tickets = new Sessions(120000, 10000, { tokenLength: TICKET_LENGTH });
 let portal;
 const registerPage = path.join(__dirname, "../public/dang-ky.html");
-// The original portal's "Đăng ký" button points at the publisher's site; serve ours instead.
+// The original portal's "Đăng ký" button points at the publisher's site; serve ours instead. The
+// obfuscated chunk holds the URL as a string-table entry, the readable one as a plain literal.
 const { encodeLiteral } = require("./auth/client-strings.cjs");
-const REGISTER_LINK = [encodeLiteral("https://id.tpl.vn/register?utm_source=MCT"), encodeLiteral("/dang-ky/")];
+const REGISTER_URL = "https://id.tpl.vn/register?utm_source=MCT";
+const REGISTER_LINK = {
+  original: [encodeLiteral(REGISTER_URL), encodeLiteral("/dang-ky/")],
+  readable: [JSON.stringify(REGISTER_URL), JSON.stringify("/dang-ky/")],
+};
+// The client's JS (v/<build>/src/**.js) is served from the readable copy generated beside the
+// mirror (server/scripts/deobfuscate-client.cjs, docs/CLIENT-CHUNKS.md): same paths, same behaviour,
+// plain strings. CLIENT_READABLE=0 serves the obfuscated mirror. Patch and mobtalk keys stay the
+// mirror path either way; only the bytes read change.
+const CLIENT_READABLE = process.env.CLIENT_READABLE !== "0";
+const READABLE_ROOT = path.join(ROOT, "client-readable");
+const CLIENT_JS = /^v\/7c1bebf98598\/src\/.+\.js$/;
+const readableMissing = new Set();
+const TEXT_EXT = new Set([".html", ".js", ".css", ".json"]);
+// Final bytes + ETag of each text file, rebuilt when the source's mtime or size changes (the readable
+// main.js is 2 MB; the rewrites and the hash run once, not per request). Bounded by total bytes.
+const textCache = new Map();
+let textCacheBytes = 0;
+function textResponse(source, cdnKey, variant) {
+  const st = fs.statSync(source), stamp = st.mtimeMs + ":" + st.size;
+  const hit = textCache.get(source);
+  if (hit && hit.stamp === stamp) return hit;
+  // Absolute original domains become local paths. In the readable client these could now match
+  // inside JS strings; none does today, and readable-client.test.cjs keeps it that way.
+  let text = fs
+    .readFileSync(source, "utf8")
+    .replaceAll("https://cdn-mct.tepaylink.vn/h5", "/cdn")
+    .replaceAll("https://h5.mongchiton.vn", "");
+  const swap = REGISTER_LINK[variant === "readable" ? "readable" : "original"];
+  text = text.replaceAll(swap[0], swap[1]);
+  if (cdnKey) text = clientPatches.apply(cdnKey, text, variant || undefined).text;
+  const data = Buffer.from(text);
+  const tag = variant === "readable" ? "r-" : variant === "original" ? "o-" : "";
+  const entry = { stamp, data, etag: '"vlcm-' + tag + crypto.createHash("sha1").update(data).digest("hex").slice(0, 20) + '"' };
+  if (hit) textCacheBytes -= hit.data.length;
+  textCache.delete(source);
+  textCache.set(source, entry);
+  textCacheBytes += data.length;
+  for (const [k, v] of textCache) {
+    if (textCacheBytes <= 64 * 1024 * 1024) break;
+    textCache.delete(k);
+    textCacheBytes -= v.data.length;
+  }
+  return entry;
+}
+// If-None-Match: a list of tags, possibly weak (nginx gzip turns ours into W/"...").
+function etagMatches(header, etag) {
+  if (!header) return false;
+  return header.split(",").some((t) => { t = t.trim(); return t === "*" || t.replace(/^W\//, "") === etag; });
+}
 // Exact-string patches applied to mirrored client files at serve time (CLIENT_PATCHES=0 disables).
 const clientPatches = require("./client-patches.cjs").createPatcher();
 // Monster speech tables: merged data/mobtalk.json (+ mobs.json without its talks), re-encrypted with
@@ -285,38 +335,44 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(404);
       return res.end("Not found");
     }
+    // Patch, mobtalk and readable-copy lookups are keyed by the mirror path under the CDN root.
+    const cdnKey = file.startsWith(CDN + path.sep) ? path.relative(CDN, file).split(path.sep).join("/") : null;
     // A table this server re-encrypted (src/mobtalk.cjs) replaces the mirrored bytes.
-    const generated = file.startsWith(CDN + path.sep) ? mobtalk.serve(path.relative(CDN, file).split(path.sep).join("/")) : null;
-    let data = generated ? generated.data : fs.readFileSync(file),
-      ext = path.extname(file);
+    const generated = cdnKey ? mobtalk.serve(cdnKey) : null;
+    const ext = path.extname(file);
     const mime = {
-      ".html": "text/html",
-      ".js": "text/javascript",
-      ".json": "application/json",
-      ".css": "text/css",
+      ".html": "text/html; charset=utf-8",
+      ".js": "text/javascript; charset=utf-8",
+      ".json": "application/json; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
       ".png": "image/png",
       ".jpg": "image/jpeg",
       ".webp": "image/webp",
       ".svg": "image/svg+xml",
       ".webmanifest": "application/manifest+json",
     };
-    let etag = generated ? generated.etag : null;
-    if ([".html", ".js", ".css", ".json"].includes(ext)) {
-      let text = data
-        .toString()
-        .replaceAll("https://cdn-mct.tepaylink.vn/h5", "/cdn")
-        .replaceAll("https://h5.mongchiton.vn", "")
-        .replaceAll(REGISTER_LINK[0], REGISTER_LINK[1]);
-      if (file.startsWith(CDN + path.sep))
-        ({ text, etag } = clientPatches.apply(path.relative(CDN, file).split(path.sep).join("/"), text));
-      data = Buffer.from(text);
-    }
-    // A patched file must never be served from a cache that holds the unpatched copy (or an older
-    // patch set): revalidate every time, against an ETag of the patched bytes.
+    let data, etag;
+    if (generated) ({ data, etag } = generated);
+    else if (TEXT_EXT.has(ext)) {
+      let source = file, variant = null;
+      if (cdnKey && CLIENT_JS.test(cdnKey)) {
+        variant = "original";
+        const readable = path.join(READABLE_ROOT, cdnKey);
+        if (CLIENT_READABLE && fs.existsSync(readable)) (source = readable), (variant = "readable");
+        else if (CLIENT_READABLE && !readableMissing.has(cdnKey)) {
+          readableMissing.add(cdnKey);
+          console.warn(`[client-readable] ${cdnKey} has no readable copy; serving the obfuscated mirror (npm run client:readable)`);
+        }
+      }
+      ({ data, etag } = textResponse(source, cdnKey, variant));
+    } else data = fs.readFileSync(file);
+    // Text and generated files are revalidated on every load (no-cache + ETag of the final bytes), so
+    // a browser never mixes readable and obfuscated chunks or keeps an older patch set, and an
+    // unchanged file costs a 304.
     const headers = { "Content-Type": mime[ext] || "application/octet-stream" };
     if (etag) {
       Object.assign(headers, { "Cache-Control": "no-cache", ETag: etag });
-      if (req.headers["if-none-match"] === etag) {
+      if (etagMatches(req.headers["if-none-match"], etag)) {
         res.writeHead(304, headers);
         return res.end();
       }

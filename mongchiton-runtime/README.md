@@ -120,6 +120,8 @@ Mọi script đều nằm trong `server/scripts/`. `migrate`, `import-state` và
 | `client-data.cjs [table.json]` | Giải mã các bảng dữ liệu `.vres` của client ra `resolved-data/client-data/` |
 | `fetch-assets.cjs [--dry-run\|--verify\|--only=<loại>]` | Liệt kê mọi tài nguyên bản client này có thể yêu cầu (bản đồ, avatar, nhạc, art, icon, UI, bảng dữ liệu) và tải phần còn thiếu từ CDN gốc về `client/`. Tối đa 6 kết nối, tải tiếp được. File CDN không có ghi ở `resolved-data/cdn-absent.json` |
 | `decode-chunk.cjs <chunk.js> [n]` | Giải mã bảng chuỗi của một chunk client đã bị làm rối, in ra JSON chỉ số → chuỗi (xem [`docs/CLIENT-CHUNKS.md`](docs/CLIENT-CHUNKS.md)) |
+| `deobfuscate-client.cjs [--check]` (`npm run client:readable`) | Regenerates the readable client `client-readable/v/7c1bebf98598/src/**` from the mirror (strings inlined, formatted, deterministic); `--check` fails on drift ([`docs/CLIENT-CHUNKS.md`](docs/CLIENT-CHUNKS.md)) |
+| `verify-readable-client.cjs` (`npm run client:verify`) | Proves every readable file equivalent to the obfuscated original: its own string decoder, AST equality, same imports/exports, no decoder left, manifest hashes |
 
 <a id="admin-panel"></a>
 
@@ -234,6 +236,12 @@ Tắt game server và sao lưu file state trước khi nạp.
 - **Repo GitHub này công khai.** `server/config/resources.json` (khoá tài nguyên của client) được commit vì server cần nó. `server/storage/` không còn được track từ 2026-12-04, nhưng các bản lưu cũ vẫn còn trong lịch sử git.
 
 ## Changelog
+
+**2026-12-11: readable original client**
+- **The client JS is served readable** (decision D5): `client-readable/v/7c1bebf98598/src/` holds all 316 files of the mirror's `src/` (`main.js`, `auto-main.js`, every chunk, `features/`, `res/tse.worker.js`). Each string-table call is replaced by the string the client's own decoder returns, the decoder and table are deleted, `o["x"]` is written as `o.x`, hex numbers as decimal, and prettier formats the file. There are no hand edits and no renames. 189,967 strings are inlined and 608 decoder functions removed. `CLIENT_READABLE=0` serves the obfuscated mirror again.
+- **Reproducible and verified:** `server/scripts/deobfuscate-client.cjs` (`npm run client:readable`, `:check`) uses acorn 8.19.0 and prettier 3.10.2, pinned in `devDependencies`. `server/scripts/verify-readable-client.cjs` (`npm run client:verify`) shares no code with it. It decodes every table entry with its own base64 reader instead of `vm`, and requires AST equality with the original (316/316), identical imports/exports/dynamic imports, no decoder left, and `manifest.json` hashes that match. `readable-client.test.cjs` runs it, with negative cases.
+- **Serving:** patch and mobtalk keys stay the mirror path. The register-link swap matches both forms: the plain literal in readable JS, the encoded entry in obfuscated JS. Every text response now gets `Cache-Control: no-cache` and a strong ETag of the served bytes (`vlcm-r-` / `vlcm-o-`), with 304 on `If-None-Match` (weak tags too), so browsers never mix the two forms. Before this, JS had no validators and was downloaded in full on every load. Text types now declare `charset=utf-8`. A test serves every file and compares it byte for byte with the disk.
+- `client-patches.cjs` matches patches against the form being served, and a patch may set `variant`. The list stays empty (D1). `.gitattributes` keeps `client-readable/` LF and marks it generated. Docs: `docs/CLIENT-CHUNKS.md`.
 
 **2026-12-11: equipment — real base stats, level 80-120 gear, set effects, capture tooling**
 - **Publisher merge no longer zeroes real data**: a 0 / empty stat, icon, model, desc or `optMax` in `goods.json` never overwrites a value the project holds. This restores 51 definitions (bows, Động Tiêu, wedding jades, Danh vọng) and the 15 bow/flute icons.

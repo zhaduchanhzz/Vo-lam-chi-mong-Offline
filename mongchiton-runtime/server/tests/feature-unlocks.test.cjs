@@ -71,6 +71,15 @@ const ORIGINAL_SITES = [
   ['v/7c1bebf98598/src/chunk-3LTENEVM.js', ',e=c(0x1f4),'],
   ['v/7c1bebf98598/src/main.js', "'text':()=>b(0x2c83)"],
 ];
+// The same sites in the readable client (client-readable/, served by default): the original texts.
+const READABLE_SITES = [
+  ['v/7c1bebf98598/src/chunk-X7RXBXQZ.js', 'anqiTip: "Hoàn thành nhiệm vụ phụ tuyến cấp 14 có thể nhận được Ám khí"'],
+  ['v/7c1bebf98598/src/chunk-X7RXBXQZ.js', 'bowTip: "Hoàn thành nhiệm vụ phụ tuyến cấp 60 có thể nhận được Cung tên"'],
+  ['v/7c1bebf98598/src/chunk-X7RXBXQZ.js', 'viewNone: "Đối phương chưa hoàn thành nhiệm vụ phụ tuyến cấp 14, không thể xem"'],
+  ['v/7c1bebf98598/src/chunk-3LTENEVM.js', 'e = "Hoàn thành nhiệm vụ phụ tuyến cấp 65 có thể tu luyện cấp kế tiếp"'],
+  ['v/7c1bebf98598/src/main.js', '"Đan điền: mở sau nhiệm vụ của Trưởng Lão ở Tương Dương;\\nnâng cấp tầng để tăng thuộc tính."'],
+];
+const readable = (file) => fsSync.readFileSync(path.join(__dirname, '../../client-readable', file), 'utf8');
 
 test('the patch list is empty, so every client file is served as mirrored', () => {
   assert.deepEqual(PATCHES, []);
@@ -81,6 +90,22 @@ test('the patch list is empty, so every client file is served as mirrored', () =
     assert.equal(count(text, site), 1, site);
     assert.deepEqual(patcher.apply(file, text), { text, applied: [], etag: null }, file);
   }
+  for (const [file, site] of READABLE_SITES) {
+    const text = readable(file);
+    assert.equal(count(text, site), 1, site);
+    assert.deepEqual(patcher.apply(file, text, 'readable'), { text, applied: [], etag: null }, file);
+  }
+});
+
+test('a patch can target one form of a file (readable or obfuscated)', () => {
+  const patches = [
+    { id: 'r', file: 'a.js', find: '"x"', replace: '"y"', variant: 'readable' },
+    { id: 'o', file: 'a.js', find: 'c(0x1)', replace: '"y"', variant: 'original' },
+  ];
+  const patcher = createPatcher({ enabled: true, patches, warn: () => assert.fail('no warning expected') });
+  assert.deepEqual(patcher.apply('a.js', 'f("x")', 'readable').applied, ['r']);
+  assert.deepEqual(patcher.apply('a.js', 'f(c(0x1))', 'original').applied, ['o']);
+  assert.throws(() => createPatcher({ patches: [{ id: 'v', file: 'a.js', find: 'a', replace: 'b', variant: 'other' }] }), /unknown variant/);
 });
 
 test('a patch that stops matching falls back to the unpatched file with one warning', () => {
@@ -157,12 +182,15 @@ test('a real server reports the features at login and serves the mirrored client
     // The files the old patches touched are now served exactly as with the layer off, and still carry
     // the original call sites (anqiTip, bowTip, viewNone, the Đan điền tip and guide step).
     const get = (port, file, headers) => fetch(`http://127.0.0.1:${port}/cdn/${file}`, { headers });
-    for (const file of new Set(ORIGINAL_SITES.map(([f]) => f))) {
+    // Both serve the readable client (the default), whose ETag covers the served bytes.
+    for (const file of new Set(READABLE_SITES.map(([f]) => f))) {
       const onRes = await get(41711, file), offRes = await get(41712, file);
       const on = await onRes.text(), off = await offRes.text();
       assert.equal(on, off, file + ' is not patched');
-      for (const [f, site] of ORIGINAL_SITES) if (f === file) assert.equal(count(on, site), 1, site);
-      assert.equal(onRes.headers.get('etag'), null, 'no patch ETag');
+      assert.equal(on, readable(file), file + ' is served as generated');
+      for (const [f, site] of READABLE_SITES) if (f === file) assert.equal(count(on, site), 1, site);
+      assert.match(onRes.headers.get('etag'), /^"vlcm-r-[0-9a-f]{20}"$/);
+      assert.equal(onRes.headers.get('etag'), offRes.headers.get('etag'), 'same bytes, same ETag');
     }
     // An unpatched file is identical on both servers.
     const other = 'v/7c1bebf98598/src/chunk-BL6TMPPL.js';

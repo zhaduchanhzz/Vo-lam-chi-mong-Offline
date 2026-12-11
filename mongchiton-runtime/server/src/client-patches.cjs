@@ -6,9 +6,11 @@
 // build, a re-mirrored chunk), the whole file is served unpatched and a warning is logged once,
 // rather than serving a half-patched chunk. CLIENT_PATCHES=0 turns the layer off.
 //
-// The obfuscated chunks keep their strings in an encoded table, so the patches replace the
-// decoder call at the use site (`d(0x424)`) with a string literal. Recover a call's text with
-// `node server/scripts/decode-chunk.cjs <chunk.js>` (docs/CLIENT-CHUNKS.md).
+// A patch sees the text actually served: by default the readable client (client-readable/, plain
+// string literals, prettier-formatted), or the obfuscated mirror with CLIENT_READABLE=0, where strings
+// sit in an encoded table and a patch has to replace the decoder call at the use site (`d(0x424)`).
+// Give such a patch `variant: 'readable'` or `'original'`; a patch without one applies to both. The
+// key is always the mirror path. docs/CLIENT-CHUNKS.md.
 //
 // The list is empty: the five patches that rewrote the quest-gate copy (Ám khí, Cung tên, the Ám khí
 // inspect text, the Đan điền tab tooltip and its guide step) were removed when those systems went back
@@ -17,7 +19,7 @@
 const crypto = require('crypto');
 
 const BUILD = 'v/7c1bebf98598/src/';
-// Each entry: { id, file: BUILD + '<chunk>.js', find: "<exact text>", replace: "<text>" }.
+// Each entry: { id, file: BUILD + '<chunk>.js', find: "<exact text>", replace: "<text>", variant? }.
 const PATCHES = Object.freeze([]);
 
 function count(text, find) {
@@ -30,6 +32,7 @@ function createPatcher({ enabled = process.env.CLIENT_PATCHES !== '0', patches =
   const byFile = new Map();
   for (const p of patches) {
     if (!p.find || p.find === p.replace) throw Error('client patch ' + p.id + ': empty or no-op');
+    if (p.variant && p.variant !== 'readable' && p.variant !== 'original') throw Error('client patch ' + p.id + ': unknown variant ' + p.variant);
     if (!byFile.has(p.file)) byFile.set(p.file, []);
     byFile.get(p.file).push(p);
   }
@@ -38,9 +41,11 @@ function createPatcher({ enabled = process.env.CLIENT_PATCHES !== '0', patches =
   const cache = new Map();
 
   // Returns { text, applied: [ids], etag } where etag is set only when the file was patched.
-  function apply(file, text) {
-    const list = enabled ? byFile.get(file) : undefined;
-    if (!list) return { text, applied: [], etag: null };
+  // `variant` ('readable' | 'original') selects the patches written for that form of the file.
+  function apply(file, text, variant) {
+    const all = enabled ? byFile.get(file) : undefined;
+    const list = all && variant ? all.filter((p) => !p.variant || p.variant === variant) : all;
+    if (!list || !list.length) return { text, applied: [], etag: null };
     const key = crypto.createHash('sha1').update(text).digest('hex');
     const hit = cache.get(file);
     if (hit && hit.key === key) return hit.result;

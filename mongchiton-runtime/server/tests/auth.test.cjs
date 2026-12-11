@@ -103,6 +103,9 @@ test('register link literal matches the obfuscated client string table', async (
   const file = path.join(__dirname, '../../client/cdn-mct.tepaylink.vn/h5/v/7c1bebf98598/src/chunk-75BPVTPC.js');
   const source = await fs.readFile(file, 'utf8');
   assert.ok(source.includes("'" + encodeLiteral('https://id.tpl.vn/register?utm_source=MCT') + "'"));
+  // The readable copy (served by default) holds it as one plain literal; app.cjs swaps that form there.
+  const readable = await fs.readFile(path.join(__dirname, '../../client-readable/v/7c1bebf98598/src/chunk-75BPVTPC.js'), 'utf8');
+  assert.equal(readable.split(JSON.stringify('https://id.tpl.vn/register?utm_source=MCT')).length, 2);
 });
 
 test('HTTP: register page, portal flow, ticket redeem, name-only login refused', { timeout: 20000 }, async () => {
@@ -125,7 +128,8 @@ test('HTTP: register page, portal flow, ticket redeem, name-only login refused',
     assert.equal((await fetch(base + '/dang-ky', { redirect: 'manual' })).status, 301);
     assert.equal((await (await fetch(base + '/vlcm.client.json')).json()).api, '/lapi');
     const chunk = await (await fetch(base + '/cdn/v/7c1bebf98598/src/chunk-75BPVTPC.js')).text();
-    assert.ok(chunk.includes(encodeLiteral('/dang-ky/')));
+    assert.ok(chunk.includes('"/dang-ky/"'), 'readable chunk: register link swapped');
+    assert.ok(!chunk.includes('id.tpl.vn/register'));
 
     assert.equal((await post('/api/login', { account: 'sneaky' })).status, 401);
     assert.equal((await post('/lapi/register', { account: 'player_one', password: 'longenough' })).status, 200);
