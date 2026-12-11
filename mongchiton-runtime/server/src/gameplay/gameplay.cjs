@@ -7,6 +7,8 @@ const itemBuffRules = require("./item-buffs.cjs");
 const DUMMY_MAX_HP = 2_000_000_000;
 const { passiveStats, drainAmount, level: skillLevel } = require("../combat/skill-stats.cjs");
 const combatPower = require("./combat-power.cjs");
+// S109 Attack in the client's field order (attacker, target, skill, dmg, flags, hp).
+const { writeAttack, FLAG: HIT } = require("../combat/attack-packet.cjs");
 const byId = new Map(definitions.map((d) => [d.id, d]));
 // MP cost of the Giáng Long chưởng tiers (88001-88003, gl18.cjs), which have no skill-runtime
 // rule: the original client's tooltip formula, chunk-YK442HTZ `ut` = round(10 + res.depValue *
@@ -27,11 +29,20 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
   const { Effects, acupoint } = require("../combat/effects.cjs");
   const effects = new Effects({ send, world, onPulse: (entity,e,elapsed) => {
     if(itemBuffRules.recover(entity.peer,e,elapsed,{stats,mana})){sheet(entity.peer);self(entity.peer);jump.state(entity.peer);send(entity.peer,212,w=>w.i32(entity.peer.role.combat.mp??stats(entity.peer.role).mp).i32(stats(entity.peer.role).mp));save();return;}
-    // Damage-over-time on a PLAYER victim (poison 53012, etc.): the monster branch below has no actor
-    // for a player, so route it through pvp.dot, which respects PK rules. (Bug fix.)
-    if(entity.peer){if(e.perSecond)pvp.dot(entity,e,elapsed);return;}
+    // Damage-over-time on a PLAYER victim (poison 53012, ám khí 5003-5006, etc.): the monster branch
+    // below has no actor for a player, so route it through pvp.dot, which respects PK rules. (Bug fix.)
+    if(entity.peer){if((e.perSecond||e.dps)&&pvp.dot(entity,e,elapsed)&&e.anqi){const by=online(e.sourceId);if(by)weapon.counted(by,'pvp');}return;}
     const actor=entity.actor;
     if(!actor || actor.hp<=0)return;
+    // Ám khí damage-over-time (weapon.cjs buffSpec): HP per second from the shot, sent as S109 with the
+    // DOT flag (the client's landDot) so the tick shows like the original's.
+    if(e.dps){
+      const exact=(e.fractionalDamage||0)+e.dps*elapsed/1000,damage=Math.min(actor.hp,Math.floor(exact));
+      e.fractionalDamage=exact-Math.floor(exact);if(damage<=0)return;actor.hp-=damage;
+      for(const peer of world.observers(entity)){send(peer,109,w=>writeAttack(w,{attacker:e.sourceId||0,target:entity.id,skill:e.id,dmg:damage,flags:HIT.DOT,hp:actor.hp}));send(peer,110,w=>w.u32(entity.id).i32(actor.hp).i32(actor.maxHp||DUMMY_MAX_HP));}
+      if(actor.hp===0){const by=online(e.sourceId);if(by&&e.anqi&&actor.cfgId)weapon.counted(by,'kill');killed(actor,e.sourceId||0);}
+      save();return;
+    }
     const exact=(e.fractionalDamage||0)+(actor.maxHp||DUMMY_MAX_HP)*e.perSecond*elapsed/1000;
     const damage=Math.min(actor.hp,Math.floor(exact));e.fractionalDamage=exact-Math.floor(exact);
     actor.hp-=damage;
@@ -54,7 +65,9 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
   } });
   const jump = new (require("../movement/jump.cjs").Jump)({send,world,collision,stats,effects,save,speed:movementSpeed});
   const status = (r,id) => (r.combat?.effects?.[id]?.until||0)>Date.now();
-  function movementSpeed(ws) {const api=require('./mounts.cjs');return Math.floor((150+api.bonuses(ws.role)[8])*(status(ws.role,53021)?.7:1));}
+  // 53021 and the ám khí status 5001 "Ám Khí Trì" (its 0.7 is a LOCAL value, weapon.cjs) slow walking.
+  function movementSpeed(ws) {const api=require('./mounts.cjs');return Math.floor((150+api.bonuses(ws.role)[8])*(status(ws.role,53021)||status(ws.role,5001)?.7:1));}
+  const online = id => id ? [...clients].find(p => p.ready && p.role?.id === id) : undefined;
   const monsterAI=require('./monster-ai.cjs')({world,collision,effects,send,
     alive:ws=>currentHp(ws.role)>0,
     hurt:(ws,d)=>{
@@ -63,7 +76,7 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
       const hp=Math.max(0,currentHp(ws.role)-damage);
       ws.role.combat.hp=hp;ws.role.combat.inCombatUntil=Date.now()+10000;
       for(const peer of world.observers(ws.entity)){
-        send(peer,109,w=>w.u32(d.id).u32(ws.role.id).i32(hp).i32(damage).u8(0).i32(50000));
+        send(peer,109,w=>writeAttack(w,{attacker:d.id,target:ws.role.id,skill:50000,dmg:damage,hp}));
         send(peer,110,w=>w.u32(ws.role.id).i32(hp).i32(stats(ws.role).hp));
         if(hp===0)send(peer,111,w=>w.u32(ws.role.id).u32(d.id));
       }
@@ -171,13 +184,15 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
       targets:ws=>dummies.get(where(ws))?.values()||[],
       canAct:ws=>ws.ready&&!jump.flying(ws)&&!effects.blocked(ws.entity)&&currentHp(ws.role)>0,
       heal:(ws,id,n)=>{if(id===55001){if(!inventory.grant(ws.role,900025,1)){notice(ws,'Túi đầy, không thể nhận sữa ngựa.');return;}inventory.snapshot(ws);}else if(id===55006)ws.role.combat.mp=Math.min(stats(ws.role).mp,mana(ws)+n);else if(id===55007)ws.role.combat.pp=Math.min(stats(ws.role).pp,jump.pp(ws)+n);else ws.role.combat.hp=Math.min(stats(ws.role).hp,currentHp(ws.role)+n);resources(ws);self(ws);save();},
-      hurt:(ws,d,id,n)=>{monsterAI.engage(d,ws);n=Math.min(combo.damage(ws,d,n),d.hp);d.hp-=n;broadcast(d,109,w=>w.u32(ws.role.id).u32(d.id).i32(d.hp).i32(n).u8(0).i32(id));broadcast(d,110,w=>w.u32(d.id).i32(d.hp).i32(d.maxHp));if(d.hp===0)killed(d,ws.role.id);save();}
+      hurt:(ws,d,id,n)=>{monsterAI.engage(d,ws);n=Math.min(combo.damage(ws,d,n),d.hp);d.hp-=n;broadcast(d,109,w=>writeAttack(w,{attacker:ws.role.id,target:d.id,skill:id,dmg:n,hp:d.hp}));broadcast(d,110,w=>w.u32(d.id).i32(d.hp).i32(d.maxHp));if(d.hp===0)killed(d,ws.role.id);save();}
     }),
     wildDefinitions:(()=>{const fs=require('fs'),p=require('path').join(__dirname,'../../data/wild-mounts.json'),local=fs.existsSync(p)?JSON.parse(fs.readFileSync(p)):[];const grid=collision?.maps?.get(20030);const horses=require('./monsters.cjs').allSpawns(20030,grid).filter(row=>require('./wild-horses.cjs').horseId(20030,row.cfgId)).map(row=>({entityId:row.id,scene:20030,cfgId:row.cfgId,horseId:require('./wild-horses.cjs').horseId(20030,row.cfgId),model:row.model,x:row.x,y:row.y}));return [...local,...horses];})(),
     canRide:ws=>!jump.flying(ws)&&!effects.blocked(ws.entity)&&currentHp(ws.role)>0,
     onChange:ws=>{sheet(ws);self(ws);resources(ws);jump.state(ws);send(ws,614,w=>w.u16(movementSpeed(ws)));if(ws.entity)for(const peer of world.observers(ws.entity)){send(peer,116,w=>{w.u32(ws.role.id);require("./appearance.cjs").write(w,ws.role)});}}
   });
-  const tasks = require("./tasks.cjs")({send,save,scenes,reward,inventory,onChange:ws=>{sheet(ws);self(ws);}});
+  // Side quests whose reward is a system: 508 Ám khí, 509 Cung (weapon.cjs), 510 Đan điền (dantian.cjs).
+  const tasks = require("./tasks.cjs")({send,save,scenes,reward,inventory,onChange:ws=>{sheet(ws);self(ws);},
+    onComplete:(ws,d)=>{weapon.questDone(ws,d.id);dantian.questDone(ws,d.id);}});
   const drops = require("./drops.cjs")({send,world,save,collision,notice,members:ws=>social.members(ws),grant:(r,id,n)=>inventory.grant(r,id,n),changed:ws=>{self(ws);inventory.snapshot(ws);},questDrops:require("../data/publisher.cjs").questDrops});
   // Systems read out of the original client; each one's protocol and provenance is in docs/PROTOCOL-*.md.
   const refreshAll = ws => { sheet(ws); self(ws); inventory.snapshot(ws); };
@@ -185,7 +200,33 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
   // Showing or hiding a cung/ống tiêu changes the S116 look (appearance.weaponLooks), so its change
   // also re-broadcasts the look, the way equipping gear does.
   const refreshWeaponLook = ws => { refreshAll(ws); if(ws.entity)for(const peer of world.observers(ws.entity))send(peer,116,w=>{w.u32(ws.role.id);require("./appearance.cjs").write(w,ws.role)}); };
-  const weapon = require("./weapon.cjs")({send,save,inventory,world,roleById,onChange:refreshWeaponLook});
+  const weapon = require("./weapon.cjs")({send,save,inventory,world,roleById,statsOf:r=>stats(r),onChange:refreshWeaponLook,
+    random:()=>runtime.random()}); // the same roll source as every other combat proc
+  // Ám khí rides every attack its owner lands (weapon.fire): S792, then one S109 + S110 per target
+  // with the row's skill id (2001-2028), its status effects, and the kill counters of achievements
+  // 61/62. Guards and training dummies are never picked as extra targets.
+  function anqiProc(ws, primary) {
+    const r=ws.role,visible=e=>!!e?.entity&&(!ws.entity?.visible||ws.entity.visible.has(e.entity));
+    const monsters=[...(dummies.get(where(ws))?.values()||[])].filter(a=>a.cfgId&&![2456,2457].includes(a.cfgId)&&!a.respawning&&visible(a));
+    const main=primary?.player?pvp.victim(ws,primary.id):primary;
+    const shot=weapon.fire(ws,{atk:stats(r).atk,primary:main&&visible(main)?main:null,others:[...monsters,...pvp.candidates(ws)]});
+    if(!shot)return;
+    for(const t of shot.targets){
+      if(t.player){
+        if(!pvp.hit(ws,t.player,shot.damage,shot.skill,{pure:true}))continue;
+        if(currentHp(t.player.role)===0)weapon.counted(ws,'pvp');
+        else for(const b of shot.buffs)effects.apply(t.entity,b);
+        continue;
+      }
+      if(t.hp<=0||t.respawning)continue;
+      monsterAI.engage(t,ws);
+      const n=Math.min(t.hp,shot.damage);t.hp-=n;
+      broadcast(t,109,w=>writeAttack(w,{attacker:r.id,target:t.id,skill:shot.skill,dmg:n,hp:t.hp}));
+      broadcast(t,110,w=>w.u32(t.id).i32(t.hp).i32(t.maxHp||DUMMY_MAX_HP));
+      if(t.hp===0){if(t.cfgId)weapon.counted(ws,'kill');killed(t,r.id);}
+      else for(const b of shot.buffs)effects.apply(t.entity,b);
+    }
+  }
   const dugu = require("./dugu.cjs")({send,save,onChange:refreshAll,onZhenqi:ws=>meridian.qi(ws)});
   // The other two tabs of the Công pháp panel; both grant skills, so 211/1212 follow a change.
   const dck = require("./dck.cjs")({send,save,onChange:refreshAll,onSkills:ws=>state(ws)});
@@ -208,7 +249,7 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
     bots:solo.rules.arena,isStandIn:solo.isStandIn,world,collision,stats,appearance:require('./appearance.cjs'),
     place:scene=>{if(!dummies.has(scene))dummies.set(scene,new Map());return dummies.get(scene);},
     hurt:(ws,amount,by)=>{const hp=Math.max(0,currentHp(ws.role)-amount);ws.role.combat.hp=hp;ws.role.combat.inCombatUntil=Date.now()+10000;
-      for(const peer of world.observers(ws.entity)){send(peer,109,w=>w.u32(by.id).u32(ws.role.id).i32(hp).i32(amount).u8(0).i32(50000));
+      for(const peer of world.observers(ws.entity)){send(peer,109,w=>writeAttack(w,{attacker:by.id,target:ws.role.id,skill:50000,dmg:amount,hp}));
         send(peer,110,w=>w.u32(ws.role.id).i32(hp).i32(stats(ws.role).hp));if(hp===0)send(peer,111,w=>w.u32(ws.role.id).u32(by.id));}
       if(hp===0){auto.stop(ws);meditation.stop(ws);death.died(ws,by);}self(ws);resources(ws);save();return hp===0;},
     revive:ws=>death.revive(ws,0,true)});
@@ -776,13 +817,11 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
         );
         self(ws);
       }
-      broadcast(d, 109, (w) =>
-        w.u32(r.id).u32(d.id).i32(d.hp).i32(damage).u8(0).i32(skill),
-      );
+      broadcast(d, 109, (w) => writeAttack(w, { attacker: r.id, target: d.id, skill, dmg: damage, hp: d.hp }));
       broadcast(d, 110, (w) => w.u32(d.id).i32(d.hp).i32(d.maxHp));
       if (d.hp > 0) {
         const double=runtime.onHit(r,d.entity,def);
-        if(double){const extra=Math.min(d.hp,damage);d.hp-=extra;broadcast(d,109,w=>w.u32(r.id).u32(d.id).i32(d.hp).i32(extra).u8(0).i32(skill));broadcast(d,110,w=>w.u32(d.id).i32(d.hp).i32(d.maxHp));}
+        if(double){const extra=Math.min(d.hp,damage);d.hp-=extra;broadcast(d,109,w=>writeAttack(w,{attacker:r.id,target:d.id,skill,dmg:extra,hp:d.hp}));broadcast(d,110,w=>w.u32(d.id).i32(d.hp).i32(d.maxHp));}
         const proc = acupoint({
           caster: r,
           target: d.entity,
@@ -796,13 +835,14 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
       }
       if (d.hp === 0) killed(d,r.id);
       }
+      anqiProc(ws,d);
       save();
       return true;
     }
     return false;
   }
-  // Quest-gated features reported open; see docs/FEATURE-UNLOCKS.md.
-  const unlocks = require("./unlocks.cjs")({send,weapon});
+  // S1190 feature list; see docs/FEATURE-UNLOCKS.md.
+  const unlocks = require("./unlocks.cjs")({send});
   function tick(ws) {
     economy.tick(ws);
     if(ws.ready&&ws.role){tasks.refresh(ws);mounts.tick(ws);mentor.tick(ws);wedding.tick(ws);arena.tick(ws);huashan.tick(ws);pvp.tick(ws);duel.tick();}
@@ -813,7 +853,6 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
     const actors=dummies.get(where(ws));
     if(actors)monsterAI.tick(where(ws),actors);
     social.tick(ws);
-    unlocks.tick(ws);
     combo.tick(ws);
     welfare.tick(ws);                             // quà online: accrue online time, auto-grant tiers
     achievements.tick(ws);                        // Thành tựu: accrue online time, detect new completions

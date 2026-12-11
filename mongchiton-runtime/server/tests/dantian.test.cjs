@@ -137,7 +137,7 @@ const act = (op, value = 0) => new Writer().u8(op).i32(value).bytes();
 const open = (system) => new Writer().u8(system).u32(0).bytes();
 
 function harness(opts = {}) {
-  const { level = 0, lucky = 0, learnedMask = 0, slots = [], rolls = [], charLevel = 70, clock = [0], ...rest } = opts;
+  const { level = 0, lucky = 0, learnedMask = 0, slots = [], rolls = [], charLevel = 70, clock = [0], unlocked = true, tasks, ...rest } = opts;
   const packets = [];
   let saves = 0,
     changes = 0;
@@ -148,7 +148,8 @@ function harness(opts = {}) {
     level: charLevel,
     party: 2,
     inventory: { pages: 1, slots: slots.map((s) => ({ ...s })) },
-    dantian: { level, lucky, learned: learnedMask, nextActionAt: 0 },
+    dantian: { level, lucky, learned: learnedMask, nextActionAt: 0, unlocked },
+    ...(tasks ? { tasks } : {}),
   };
   const ws = { ready: true, role };
   let i = 0;
@@ -251,14 +252,43 @@ test("the three võ học groups follow the client's own tab mapping", () => {
     assert.equal(list.filter((id) => id >= 58001 && id <= 58008).length, 0);
 });
 
-test("the panel opens without any quest: open and unlocked are always 1", () => {
-  const h = harness({ level: 0 });
+test("the page stays locked until Trưởng Lão's quest 510 is handed in", () => {
+  const h = harness({ level: 0, unlocked: false, slots: [{ slot: 100, id: MAT, count: 50 }], rolls: [0] });
   h.m.handle(h.ws, C_OPEN, open(SYSTEM));
-  const s = h.state();
-  assert.equal(s.open, true);
+  let s = h.state();
+  assert.equal(s.open, true, "the tab itself exists");
+  assert.equal(s.unlocked, false, "the page prints the client's own quest text");
+  assert.equal(h.m.handle(h.ws, C_ACT, act(ACT.Upgrade)), true);
+  assert.equal(h.d.level, 0);
+  assert.equal(h.result().status, STATUS.Refused);
+  assert.equal(h.text(), create.LOCKED_TEXT);
+  assert.equal(create.LOCKED_TEXT, "Hoàn thành nhiệm vụ phụ tuyến cấp 65 có thể tu luyện cấp kế tiếp");
+  // Another quest changes nothing; 510 opens it, once.
+  assert.equal(h.m.questDone(h.ws, 508), false);
+  assert.equal(h.m.questDone(h.ws, create.QUEST), true);
+  assert.equal(create.QUEST, 510);
+  s = h.state();
   assert.equal(s.unlocked, true);
   assert.equal(s.level, 0);
   assert.equal(s.party, 0); // swirls hidden until the first level
+  assert.equal(h.m.questDone(h.ws, create.QUEST), false, "rewarded once");
+  assert.equal(h.m.handle(h.ws, C_ACT, act(ACT.Upgrade)), true);
+  assert.equal(h.d.level, 1);
+});
+
+test("a 510 completed before the gate came back opens Đan Điền at login; trained ones stay open", () => {
+  const done = harness({ unlocked: undefined, tasks: { active: {}, completed: { 510: 1 } } });
+  delete done.d.unlocked;
+  done.m.login(done.ws);
+  assert.equal(done.state().unlocked, true);
+  assert.equal(done.d.questDone, true);
+  // An admin lock after that is not overruled by the next login.
+  done.d.unlocked = false;
+  done.m.login(done.ws);
+  assert.equal(done.state().unlocked, false);
+  const trained = { dantian: { level: 2, lucky: 0, learned: 0 } };
+  assert.equal(create.init(trained).unlocked, true, "an owner keeps it");
+  assert.equal(create.init({}).unlocked, false, "a new character needs the quest");
 });
 
 test("C 740 for another system is not consumed, C 742 with a bad length throws", () => {
@@ -436,7 +466,7 @@ test("init clamps a corrupt or hand-edited role", () => {
   assert.equal(r.dantian.lucky, 0);
   assert.equal(r.dantian.learned, (1 << cfg.top) - 1);
   const fresh = {};
-  assert.deepEqual(create.init(fresh), { level: 0, lucky: 0, learned: 0, nextActionAt: 0 });
+  assert.deepEqual(create.init(fresh), { level: 0, lucky: 0, learned: 0, nextActionAt: 0, unlocked: false });
 });
 
 test("login pushes the state so the tab is populated before it is opened", () => {

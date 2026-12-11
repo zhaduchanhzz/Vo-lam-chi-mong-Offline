@@ -105,7 +105,9 @@ function loadCatalog(layer=require('./volamcm-layer.cjs').read('tasks.json')){
  return [...base,...extra];
 }
 function midnight(t){const d=new Date(t);d.setHours(0,0,0,0);return d.getTime();}
-module.exports=function({send,save,scenes,reward,onChange,inventory,definitions,now=Date.now,random=Math.random}){
+// onComplete(ws, definition) runs after a hand-in is recorded: the side quests whose reward is a
+// system rather than an item (508 Ám khí, 509 Cung, 510 Đan điền, all rewards:[]) are paid there.
+module.exports=function({send,save,scenes,reward,onChange,onComplete=()=>{},inventory,definitions,now=Date.now,random=Math.random}){
  const defs=validate(definitions||loadCatalog());
  const byId=new Map(defs.map(d=>[d.id,d]));
  const notice=(ws,text)=>send(ws,112,w=>w.u8(1).str(text));
@@ -161,7 +163,7 @@ module.exports=function({send,save,scenes,reward,onChange,inventory,definitions,
   if(!Number.isSafeInteger((r.copper||0)+(d.copper||0)))return 'Vượt giới hạn tiền đồng.';
   if(staged.inventory)r.inventory=staged.inventory;
   reward(r,d.exp||0,d.copper||0);s.completed[d.id]=now();delete s.active[d.id];
-  update(ws,d,3);if(d.rewards.length||d.objectives.some(v=>v.kind===3))inventory.snapshot(ws);onChange(ws);
+  update(ws,d,3);if(d.rewards.length||d.objectives.some(v=>v.kind===3))inventory.snapshot(ws);onChange(ws);onComplete(ws,d);
   return null;
  }
  function handle(ws,id,b){

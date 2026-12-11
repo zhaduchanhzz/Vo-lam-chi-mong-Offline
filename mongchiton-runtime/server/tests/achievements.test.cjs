@@ -43,7 +43,9 @@ const FIXTURE = [
   { id: 31, kind: 1, childKind: 27, count: 1,      point: 2,  name: 'Có tiền' },                       // wealth ✓
   { id: 32, kind: 3, childKind: 33, count: 6,      point: 5,  name: 'Vũ khí 6 sao' },                  // stars ✓
   { id: 40, kind: 4, childKind: 56, count: 10,     point: 5,  name: 'PK tử vong 10' },                 // inert ✗
-  { id: 41, kind: 4, childKind: 61, count: 500,    point: 10, name: 'Ám khí 500' },                    // inert ✗
+  { id: 41, kind: 4, childKind: 66, count: 500,    point: 10, name: 'Công thành 500' },                // inert ✗
+  { id: 42, kind: 4, childKind: 61, count: 500,    point: 10, name: 'Ám khí 500 quái' },               // ám khí kills
+  { id: 43, kind: 4, childKind: 62, count: 50,     point: 10, name: 'Ám khí 50 người' },               // ám khí PvP kills
 ];
 
 // Build a module instance over a stub `send`/`grant`, capturing outgoing packets. Uses the FIXTURE
@@ -132,6 +134,19 @@ test('achievements in several kinds unlock from role state and points accumulate
   assert.equal(s.points, expected);
   assert.ok(s.points > 0);
   assert.equal(notices.length, 0, 'the silent login catch-up does not toast');
+});
+
+test('ám khí kill counters drive childKind 61 / 62 (achievements 5135 / 5137)', () => {
+  const { ach } = make();
+  const ws = { role: { id: 9, name: 'Á', level: 20, weapon: { hidden: { id: 1, kills: 499, pvpKills: 49 } } }, ready: true };
+  ach.login(ws);
+  assert.ok(!ws.role.achievements.completed.includes(42));
+  assert.ok(!ws.role.achievements.completed.includes(43));
+  ws.role.weapon.hidden.kills = 500;
+  ws.role.weapon.hidden.pvpKills = 50;
+  ach.tick(ws);
+  assert.ok(ws.role.achievements.completed.includes(42));
+  assert.ok(ws.role.achievements.completed.includes(43));
 });
 
 test('inert PvP/war rows never complete even with extreme counters', () => {

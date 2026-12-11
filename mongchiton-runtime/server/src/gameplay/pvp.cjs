@@ -30,6 +30,7 @@
 // the hard-locked hubs, revenge/assassination rewards and duel timings in server/data/pk-rules.json.
 const PK_RULES = require("../../data/pk-rules.json");
 const { reward: progress } = require("./progression.cjs");
+const { writeAttack, FLAG: HIT } = require("../combat/attack-packet.cjs");
 const AVENGE = 0x79b, REWARD = 0x799;
 const MODES = [
   "[Hòa bình] Bạn không thể PK với bất kỳ ai.",
@@ -157,17 +158,19 @@ module.exports = function pvp({ send, clients, world, scenes, roles, save, notic
     notice(ws, text);
     refresh(ws);
   }
-  // Applies one hit of `raw` skill damage; returns the HP actually removed.
-  function hit(ws, peer, raw, skill) {
+  // Applies one hit of `raw` skill damage; returns the HP actually removed. `pure` skips the defence
+  // term: an ám khí hit is "N% lực tấn công của nhân vật" on the panel, a share of the attacker's
+  // attack, so it lands as computed (weapon.fire).
+  function hit(ws, peer, raw, skill, { pure = false } = {}) {
     const v = peer.role;
     if (flying(peer) || hp(v) <= 0) return 0;
     engage(ws, peer);
-    const damage = Math.max(1, Math.floor(raw - def(v) * 0.2)), before = hp(v), left = Math.max(0, before - damage);
+    const damage = Math.max(1, Math.floor(pure ? raw : raw - def(v) * 0.2)), before = hp(v), left = Math.max(0, before - damage);
     v.combat.hp = left;
     const viewers = new Set(world.observers(peer.entity));
     viewers.add(ws); viewers.add(peer);
     for (const p of viewers) {
-      send(p, 109, w => w.u32(ws.role.id).u32(v.id).i32(left).i32(damage).u8(0).i32(skill));
+      send(p, 109, w => writeAttack(w, { attacker: ws.role.id, target: v.id, skill, dmg: damage, hp: left }));
       send(p, 110, w => w.u32(v.id).i32(left).i32(maxHp(v)));
       if (left === 0) send(p, 111, w => w.u32(v.id).u32(ws.role.id));
     }
@@ -179,13 +182,16 @@ module.exports = function pvp({ send, clients, world, scenes, roles, save, notic
   // Bug fix: a damage-over-time effect (poison 53012, etc.) ticking on a PLAYER victim. The effect
   // pipeline (effects.onPulse) only hurt monster actors; this lands the same tick on a player, through
   // the normal PK hit broadcast, but only while the source may still hit the victim (PvP rules).
+  // `e.perSecond` is a share of max HP per second; an ám khí effect carries `e.dps` (HP per second,
+  // from the shot) and its tick goes out with the DOT flag, which the client draws through landDot.
+  // Returns true when the tick killed the victim.
   function dot(entity, e, elapsed) {
     const peer = entity.peer;
     if (!peer || !peer.role || flying(peer) || hp(peer.role) <= 0) return;
     const by = online(e.sourceId);
     if (!by || reason(by, peer, { ignoreAuto: true }) !== "") return; // source gone or can no longer reach
     const v = peer.role, max = maxHp(v);
-    const exact = (e.fractionalDamage || 0) + max * (e.perSecond || 0) * elapsed / 1000;
+    const exact = (e.fractionalDamage || 0) + (e.dps ? e.dps : max * (e.perSecond || 0)) * elapsed / 1000;
     const damage = Math.min(hp(v), Math.floor(exact));
     e.fractionalDamage = exact - Math.floor(exact);
     if (damage <= 0) return;
@@ -195,13 +201,14 @@ module.exports = function pvp({ send, clients, world, scenes, roles, save, notic
     const viewers = new Set(world.observers(peer.entity));
     viewers.add(by); viewers.add(peer);
     for (const p of viewers) {
-      send(p, 109, w => w.u32(by.role.id).u32(v.id).i32(left).i32(damage).u8(0).i32(e.id || 0));
+      send(p, 109, w => writeAttack(w, { attacker: by.role.id, target: v.id, skill: e.id || 0, dmg: damage, flags: e.anqiDot ? HIT.DOT : 0, hp: left }));
       send(p, 110, w => w.u32(v.id).i32(left).i32(max));
       if (left === 0) send(p, 111, w => w.u32(v.id).u32(by.role.id));
     }
     if (left === 0) fell(by, peer);
     refresh(peer);
     save();
+    return left === 0;
   }
   // Báo thù (Avenge, C 0x79b): pursue a player who has beaten you, which makes them pkExempt.
   function avenge(ws, targetId) {

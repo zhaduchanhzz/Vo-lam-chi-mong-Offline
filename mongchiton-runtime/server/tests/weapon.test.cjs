@@ -57,6 +57,36 @@ function setup(options = {}) {
 const bagOf = (role, id) =>
   role.inventory.slots.filter((it) => it.id === id).reduce((n, it) => n + it.count, 0);
 
+// S781 reader, field for field: xe() in chunk-X7RXBXQZ (build 7c1bebf98598).
+function readHidden(b) {
+  let o = 0;
+  const u8 = () => b[o++],
+    i32 = () => ((o += 4), b.readInt32BE(o - 4));
+  return {
+    have: u8() === 1, id: i32(), progress: i32(), level: i32(), levelMax: i32(), luck: i32(),
+    use: u8() === 1, attr: u8() === 1, unsealed: u8() === 1, nowKf: u8() === 1, skill: i32(), needUpgrade: u8() === 1,
+  };
+}
+// The page's button logic, copied from chunk-X7RXBXQZ: nt.render builds a2 = [progress, mastery,
+// level, levelMax, true] for the current grade; nt.renderLevel(have, a2) enables "Tăng tốc" while
+// progress < mastery and "Nâng cấp" only when level === levelMax, progress === mastery and
+// level < data.hidden.length; the upgrade window (et.render) closes itself unless needUpgrade and
+// data.hiddenNext(id) (Bt.hiddenNext: the first row of grade + 1) both hold.
+const hiddenGrades = table.hidden.filter((row, i, all) => i === 0 || all[i - 1].name !== row.name);
+const clientNext = (id) => {
+  const row = table.hidden.find((v) => v.id === id);
+  return (row && hiddenGrades.find((v) => v.grade === row.grade + 1)) || null;
+};
+function clientButtons(state) {
+  const row = table.hidden.find((v) => v.id === state.id);
+  const [P, R, T, Y] = [state.progress, row.mastery, state.level, state.levelMax];
+  let up = false;
+  if (T === Y && P === R) up = !(T >= table.hidden.length);
+  const train = P < R;
+  const windowStays = up && state.needUpgrade && !!clientNext(state.id);
+  return { train, up, windowStays };
+}
+
 test('op 1 answers with the state packet of each subsystem plus the material bag', () => {
   const env = setup();
   env.weapon.handle(env.ws, 780, req(1));
@@ -75,8 +105,8 @@ test('op 1 answers with the state packet of each subsystem plus the material bag
   assert.deepEqual(env.last(795).b, Buffer.from([1, 1, 1]));
 
   // the role state is created in init, like mounts.init / meridian.init. Opening the ám khí tab
-  // grants grade 1, because the original's Trưởng Lão quest is not enforced on this server.
-  assert.deepEqual(env.role.weapon.hidden.id, 1);
+  // grants nothing: the first ám khí is the reward of Trưởng Lão's quest 508.
+  assert.deepEqual(env.role.weapon.hidden.id, 0);
   assert.deepEqual(env.role.weapon.bow.slots, [
     { item: 0, count: 0 },
     { item: 0, count: 0 },
@@ -86,26 +116,50 @@ test('op 1 answers with the state packet of each subsystem plus the material bag
   assert.equal(create.init(restored).bow.slots.length, 2);
 });
 
-test('opening the ám khí tab grants grade 1 instead of waiting for a quest', () => {
+test('the first ám khí is the reward of quest 508, given once, in use, with notice [70]', () => {
   const env = setup();
+  assert.deepEqual({ ...create.QUEST }, { hidden: 508, bow: 509 });
   env.weapon.handle(env.ws, 780, req(1));
-  const hidden = env.last(781).b;
-  assert.equal(hidden[0], 1, 'have');
-  assert.equal(hidden.readInt32BE(1), 1, 'grade 1');
-  assert.equal(hidden.length, 30);
-  // Only once: a grade already earned is never reset by reopening the panel.
-  env.role.weapon.hidden.id = 9;
-  env.weapon.handle(env.ws, 780, req(1));
-  assert.equal(env.role.weapon.hidden.id, 9);
+  assert.equal(readHidden(env.last(781).b).have, false, 'opening the tab grants nothing');
+  assert.equal(env.weapon.questDone(env.ws, 4010), false, 'another quest changes nothing');
+  env.reset();
+  assert.equal(env.weapon.questDone(env.ws, 508), true);
+  const s = readHidden(env.last(781).b);
+  assert.deepEqual([s.have, s.id, s.use, s.level, s.levelMax], [true, 1, true, 1, 4]);
+  assert.equal(env.last(781).b.length, 30);
+  assert.equal(env.last(112).b.subarray(3).toString(), '[Tiểu Hiệp] đã tu luyện ám khí thành công, sử dụng được [Kim Tiền Tiêu]');
+  assert.equal(env.weapon.questDone(env.ws, 508), false, 'rewarded once');
+  // Quest 509: the first bow.
+  assert.equal(env.weapon.questDone(env.ws, 509), true);
+  assert.equal(env.role.weapon.bow.id, 1);
+  assert.equal(env.last(785).b.readInt32BE(0), 1, 'S785 bow id > 0 opens the Cung tab');
 });
 
-test('the captured level gate still applies, so ám khí stays unowned below level 14', () => {
+test('owners keep their weapons; a quest finished earlier pays at login, an admin removal sticks', () => {
+  const env = setup();
+  env.weapon.grant(env.role, 'hidden', 9);
+  env.role.tasks = { active: {}, completed: { 508: 1, 509: 1 } };
+  env.weapon.login(env.ws);
+  assert.equal(env.role.weapon.hidden.id, 9, 'an owned ám khí is never reset');
+  assert.equal(env.role.weapon.bow.id, 1, 'quest 509 done before: the bow arrives at login');
+  env.role.weapon.bow.id = 0; // an admin took it away
+  env.weapon.login(env.ws);
+  assert.equal(env.role.weapon.bow.id, 0);
+  const fresh = setup();
+  fresh.role.tasks = { active: {}, completed: { 508: 1 } };
+  fresh.weapon.login(fresh.ws);
+  assert.equal(fresh.role.weapon.hidden.id, 1);
+  assert.equal(fresh.role.weapon.hidden.use, true);
+});
+
+test('below level 14 every ám khí op is refused with the client\'s own text', () => {
   const env = setup();
   env.role.level = 13;
-  env.role.weapon = undefined;
-  env.weapon.handle(env.ws, 780, req(1));
-  assert.equal(env.role.weapon.hidden.id, 0);
-  assert.equal(env.last(781).b[0], 0, 'have');
+  env.weapon.grant(env.role, 'hidden', 9);
+  env.weapon.handle(env.ws, 780, req(2, 0));
+  assert.equal(env.last(782).b[1], 2);
+  assert.equal(env.last(112).b.subarray(3).toString(), 'Người chơi cấp 14 trở lên mới có thể nhận được Ám Khí');
+  assert.equal(create.hidden.TOO_LOW, 'Người chơi cấp 14 trở lên mới có thể nhận được Ám Khí');
 });
 
 test('empty state packets report "not owned" so the panel can stay closed', () => {
@@ -115,88 +169,223 @@ test('empty state packets report "not owned" so the panel can stay closed', () =
   assert.equal(env.last(789).b[11], 0, 'state 0 = chưa có ống tiêu');
   env.weapon.handle(env.ws, 784, req(1));
   assert.equal(env.last(785).b.readInt32BE(0), 0, 'bow id');
+  env.weapon.handle(env.ws, 780, req(1));
+  assert.deepEqual(readHidden(env.last(781).b), {
+    have: false, id: 0, progress: 0, level: 0, levelMax: 0, luck: 0,
+    use: false, attr: false, unsealed: false, nowKf: false, skill: 0, needUpgrade: false,
+  });
 });
 
-test('hidden weapon training spends Đá Ám Khí and fills the captured mastery', () => {
-  const row = table.hidden.find((r) => r.id === 9);
-  const env = setup({ bag: [{ id: 9105, count: 200 }] });
-  env.weapon.grant(env.role, 'hidden', row.id);
-  env.weapon.handle(env.ws, 780, req(3, 4));
-  assert.equal(env.role.weapon.hidden.progress, 4 * table.props.xiaoStonePoints);
-  assert.equal(bagOf(env.role, 9105), 196);
-  env.tick();
-  // mode 2 is the panel's "dùng hết" button; it may never overshoot the row's mastery
-  env.weapon.handle(env.ws, 780, req(3, 2));
-  assert.equal(env.role.weapon.hidden.progress, row.mastery);
-  assert.equal(bagOf(env.role, 9105), 200 - row.mastery / table.props.xiaoStonePoints);
-  env.tick();
-  env.reset();
+test('S781 level/levelMax drive the client buttons: Nâng cấp only at a full grade bottleneck below 28', () => {
+  const env = setup();
+  for (const row of table.hidden) {
+    env.weapon.grant(env.role, 'hidden', row.id);
+    env.role.weapon.hidden.progress = row.mastery;
+    create.init(env.role);
+    env.weapon.state(env.ws);
+    const s = readHidden(env.last(781).b);
+    const last = row.grade * 4;
+    assert.equal(s.levelMax, last, 'levelMax is the last row of the grade');
+    if (row.id < last) {
+      // a filled row carries over to the next row of the same grade
+      assert.equal(s.id, row.id + 1);
+      assert.equal(s.progress, 0);
+      assert.deepEqual(clientButtons(s), { train: true, up: false, windowStays: false });
+    } else {
+      assert.equal(s.id, row.id);
+      assert.equal(s.skill, row.skillId);
+      const b = clientButtons(s);
+      assert.equal(b.train, false);
+      assert.equal(b.up, row.id < 28, 'enabled at 4, 8, ..., 24 and disabled at 28');
+      assert.equal(b.windowStays, row.id < 28);
+      assert.equal(s.needUpgrade, row.id < 28);
+    }
+  }
+  // Mid-row: "Tăng tốc" on, "Nâng cấp" off.
+  env.weapon.grant(env.role, 'hidden', 6);
+  env.role.weapon.hidden.progress = 100;
+  env.weapon.state(env.ws);
+  assert.deepEqual(clientButtons(readHidden(env.last(781).b)), { train: true, up: false, windowStays: false });
+  assert.equal(create.hidden.hiddenNextRow(table.hidden[3]).id, 5);
+  assert.equal(create.hidden.hiddenNextRow(table.hidden[23]).id, 25);
+  assert.equal(create.hidden.hiddenNextRow(table.hidden[27]), null);
+});
+
+test('training spends Đá Ám Khí, carries over between rows and stops at the grade bottleneck', () => {
+  const points = table.props.xiaoStonePoints;
+  const env = setup({ bag: [{ id: 9105, count: 500 }] });
+  env.weapon.grant(env.role, 'hidden', 1);
+  env.role.weapon.hidden.progress = 4980;
+  // "Tăng tốc" = one stone: 4980 + 50 crosses row 1 into row 2 with the rest.
   env.weapon.handle(env.ws, 780, req(3, 1));
-  assert.equal(env.last(782).b[1], 2, 'refused once mastery is full');
-  assert.equal(env.last(781).b[29], 1, 'needUpgrade');
+  assert.deepEqual([env.role.weapon.hidden.id, env.role.weapon.hidden.progress], [2, 30]);
+  assert.equal(bagOf(env.role, 9105), 499);
+  assert.equal(env.last(782).b[1], 1);
+  assert.equal(env.last(112).b.subarray(3).toString(), `Tiến độ luyện ám khí [Kim Tiền Tiêu] đã tăng ${points} điểm, tiêu hao 1 Đá Ám khí`);
+  // "Dùng tất cả" = as many as the bottleneck takes: rows 2..4 of grade 1.
+  env.tick();
+  env.weapon.handle(env.ws, 780, req(3, 2));
+  const room = 5000 - 30 + 2 * 5000;
+  assert.equal(bagOf(env.role, 9105), 499 - Math.ceil(room / points));
+  assert.deepEqual([env.role.weapon.hidden.id, env.role.weapon.hidden.progress], [4, 5000]);
+  const s = readHidden(env.last(781).b);
+  assert.equal(s.needUpgrade, true);
+  assert.deepEqual(clientButtons(s), { train: false, up: true, windowStays: true });
+  // Full: refused with notice [63].
+  env.tick();
+  env.weapon.handle(env.ws, 780, req(3, 1));
+  assert.equal(env.last(782).b[1], 2);
+  assert.equal(env.last(112).b.subarray(3).toString(), 'Độ luyện đã đạt tối đa không thể tăng tốc');
+  // No stone: notice [68] with the item name.
+  const dry = setup();
+  dry.weapon.grant(dry.role, 'hidden', 1);
+  dry.weapon.handle(dry.ws, 780, req(3, 1));
+  assert.equal(dry.last(112).b.subarray(3).toString(), 'Số lượng [Đá Ám Khí] của bạn không đủ');
 });
 
-test('hidden upgrade spends the row costs and keeps luck inside the captured bounds', () => {
-  const row = table.hidden.find((r) => r.id === 9);
-  const rule = create.luckRules.hidden(row);
-  const env = setup({ bag: [{ id: row.upGoodsId, count: 1000 }] });
-  env.weapon.grant(env.role, 'hidden', row.id);
-  env.role.weapon.hidden.progress = row.mastery;
-
-  // a failing attempt still pays, and luck grows by the row's upMinCnt
+test('upgrade: next grade is the first row of grade + 1; luck is count-based (5 per failure)', () => {
+  const g1 = table.hidden.find((r) => r.id === 4);
+  const env = setup({ bag: [{ id: g1.upGoodsId, count: 50 }] });
+  env.weapon.grant(env.role, 'hidden', 4);
+  env.role.weapon.hidden.progress = g1.mastery;
+  // Grade 1 (upMinCnt 0, upMaxCnt 2): two failed rolls, then the third attempt always succeeds.
+  for (let i = 1; i <= 2; i++) {
+    env.tick();
+    env.setRolls([0.9999]);
+    const copper = env.role.copper;
+    env.weapon.handle(env.ws, 780, req(4, 0));
+    assert.equal(env.role.copper, copper - g1.upCopper, 'a failed attempt still pays');
+    assert.equal(env.role.weapon.hidden.luck, 5 * i);
+    assert.deepEqual([...env.last(782).b.subarray(0, 3)], [4, 0, 2], 'status 0, next 2 lets auto retry');
+    assert.equal(env.last(782).b.readInt32BE(3), 5 * i);
+    assert.equal(env.last(112).b.subarray(3).toString(), 'Thất bại nhưng điểm may mắn nâng cấp tăng, tỷ lệ thành công cũng tăng');
+  }
+  env.tick();
   env.setRolls([0.9999]);
-  const copper = env.role.copper,
-    zhenqi = env.role.zhenqi.now;
+  env.reset();
   env.weapon.handle(env.ws, 780, req(4, 0));
-  assert.equal(env.role.copper, copper - row.upCopper);
-  assert.equal(env.role.zhenqi.now, zhenqi - row.upZhenqi);
-  assert.equal(bagOf(env.role, row.upGoodsId), 1000 - row.upGoodsCount);
-  assert.equal(env.role.weapon.hidden.id, row.id, 'still the same grade');
-  assert.equal(env.role.weapon.hidden.luck, row.upMinCnt);
-  assert.equal(env.last(782).b[1], 0, 'status 0 = thất bại');
-  assert.equal(env.last(782).b[2], 2, 'next 2 lets the panel retry');
+  assert.deepEqual([env.role.weapon.hidden.id, env.role.weapon.hidden.progress, env.role.weapon.hidden.luck], [5, 0, 0]);
+  assert.deepEqual([...env.last(782).b.subarray(0, 3)], [4, 1, 0]);
+  assert.equal(env.last(782).b.readInt32BE(3), 5);
+  assert.equal(env.last(112), undefined, 'the page prints its own upOk');
+  // 24 -> 25 (grade 6 -> 7), not 24 -> 25 by accident of id + 1: check a mid-table jump.
+  assert.equal(create.hidden.hiddenNextRow(table.hidden.find((r) => r.id === 12)).id, 13);
+});
 
-  // luck is a capped bonus to upRate; it never exceeds the client's luck-bar maximum
-  for (let i = 0; i < 40; i++) {
+test('grade 3 never succeeds before 50 failures and always on the 71st attempt', () => {
+  const row = table.hidden.find((r) => r.id === 12);
+  assert.deepEqual([row.upMinCnt, row.upMaxCnt, row.upRate], [50, 70, 500]);
+  const roll = create.hidden.roll;
+  for (let f = 0; f < 50; f++) assert.equal(roll(row, f * 5, () => 0), false, `failure ${f}`);
+  assert.equal(roll(row, 50 * 5, () => 0), true, 'from 50 failures the 5% roll can land');
+  assert.equal(roll(row, 50 * 5, () => 0.06), false);
+  assert.equal(roll(row, 69 * 5, () => 0.9999), false);
+  assert.equal(roll(row, 70 * 5, () => 0.9999), true, 'a full bar (upMaxCnt * 5) is certain');
+  // Run it through the packet path with the worst luck: exactly 71 attempts.
+  const env = setup({ bag: [{ id: row.upGoodsId, count: 1000 }] });
+  env.weapon.grant(env.role, 'hidden', 12);
+  env.role.weapon.hidden.progress = row.mastery;
+  let attempts = 0;
+  while (env.role.weapon.hidden.id === 12 && attempts < 200) {
     env.tick();
     env.setRolls([0.9999]);
     env.weapon.handle(env.ws, 780, req(4, 0));
-    assert.ok(env.role.weapon.hidden.luck <= rule.cap);
-    assert.ok(rule.rate + env.role.weapon.hidden.luck <= 10000);
+    attempts++;
   }
-  assert.equal(env.role.weapon.hidden.luck, rule.cap, 'luck saturates at upMaxCnt * 5');
-
-  // a success advances exactly one grade and resets progress and luck
-  env.tick();
-  env.setRolls([0]);
-  env.weapon.handle(env.ws, 780, req(4, 0));
-  assert.equal(env.role.weapon.hidden.id, row.id + 1);
-  assert.equal(env.role.weapon.hidden.progress, 0);
-  assert.equal(env.role.weapon.hidden.luck, 0);
-  assert.equal(env.last(782).b[1], 1);
-
-  // the last grade of the table has upRate 0 and cannot be pushed further
-  env.weapon.grant(env.role, 'hidden', 28);
-  env.role.weapon.hidden.progress = table.hidden.at(-1).mastery;
-  env.tick();
-  env.setRolls([0]);
-  env.weapon.handle(env.ws, 780, req(4, 0));
-  assert.equal(env.role.weapon.hidden.id, 28);
-  assert.equal(env.last(782).b[1], 2);
+  assert.equal(attempts, 71);
+  assert.equal(env.role.weapon.hidden.id, 13);
+  assert.equal(bagOf(env.role, row.upGoodsId), 1000 - 71 * row.upGoodsCount);
 });
 
-test('an upgrade without the material is all-or-nothing', () => {
-  const row = table.hidden.find((r) => r.id === 9);
+test('an upgrade without the material is all-or-nothing; Bia Thần Kỳ covers it from grade 3', () => {
+  const row = table.hidden.find((r) => r.id === 12);
   const env = setup({ bag: [{ id: row.upGoodsId, count: row.upGoodsCount - 1 }] });
-  env.weapon.grant(env.role, 'hidden', row.id);
+  env.weapon.grant(env.role, 'hidden', 12);
   env.role.weapon.hidden.progress = row.mastery;
   const copper = env.role.copper;
   env.setRolls([0]);
   env.weapon.handle(env.ws, 780, req(4, 0));
   assert.equal(env.role.copper, copper, 'copper untouched');
   assert.equal(bagOf(env.role, row.upGoodsId), row.upGoodsCount - 1);
-  assert.equal(env.role.weapon.hidden.id, row.id);
   assert.equal(env.last(782).b[1], 2);
+  assert.equal(env.last(112).b.subarray(3).toString(), 'Số lượng [Bia Ám Khí] của bạn không đủ');
+  // Nguyên liệu cao cấp counts with Bia Ám Khí, like the panel.
+  env.role.inventory.slots.push({ slot: 120, id: 9298, count: 1 });
+  env.tick();
+  env.setRolls([0.9999]);
+  env.weapon.handle(env.ws, 780, req(4, 0));
+  assert.equal(bagOf(env.role, row.upGoodsId) + bagOf(env.role, 9298), 0);
+  assert.equal(env.last(782).b[2], 0, 'nothing left: auto-upgrade stops');
+  // One Bia Thần Kỳ pays a whole attempt from grade 3 up (LOCAL reading of its text).
+  env.role.inventory.slots.push({ slot: 121, id: 9107, count: 1 });
+  env.tick();
+  env.setRolls([0.9999]);
+  env.weapon.handle(env.ws, 780, req(4, 0));
+  assert.equal(bagOf(env.role, 9107), 0);
+  assert.equal(env.last(782).b[1], 0);
+  // Not below grade 3.
+  const low = setup({ bag: [{ id: 9107, count: 5 }] });
+  low.weapon.grant(low.role, 'hidden', 8);
+  low.role.weapon.hidden.progress = 5000;
+  low.weapon.handle(low.ws, 780, req(4, 0));
+  assert.equal(low.last(782).b[1], 2);
+  assert.equal(bagOf(low.role, 9107), 5);
+  // Copper and chân khí refusals are the original notices [66] / [67].
+  const poor = setup({ bag: [{ id: row.upGoodsId, count: 99 }] });
+  poor.weapon.grant(poor.role, 'hidden', 12);
+  poor.role.weapon.hidden.progress = row.mastery;
+  poor.role.copper = 0;
+  poor.weapon.handle(poor.ws, 780, req(4, 0));
+  assert.equal(poor.last(112).b.subarray(3).toString(), 'Đồng của bạn không đủ');
+  poor.role.copper = 1e9;
+  poor.role.zhenqi.now = 0;
+  poor.tick();
+  poor.weapon.handle(poor.ws, 780, req(4, 0));
+  assert.equal(poor.last(112).b.subarray(3).toString(), 'Chân Khí của bạn không đủ');
+});
+
+test('upgrade refusals: not at the bottleneck [72], top grade [62]', () => {
+  const env = setup({ bag: [{ id: 1201, count: 9 }] });
+  env.weapon.grant(env.role, 'hidden', 3);
+  env.weapon.handle(env.ws, 780, req(4, 0));
+  assert.equal(env.last(782).b[1], 2);
+  assert.equal(env.last(112).b.subarray(3).toString(), 'Ám khí chưa luyện đến giới hạn, không thể nâng cấp');
+  env.weapon.grant(env.role, 'hidden', 28);
+  env.role.weapon.hidden.progress = 5000;
+  env.tick();
+  env.weapon.handle(env.ws, 780, req(4, 0));
+  assert.equal(env.role.weapon.hidden.id, 28);
+  assert.equal(env.last(112).b.subarray(3).toString(), 'Ám khí đã đạt cấp cao nhất không thể nâng cấp');
+});
+
+test('op 5 activates the hidden attack once; op 6 unseals a grade-7 ám khí with Đá Mở Khóa', () => {
+  const env = setup({ bag: [{ id: 9654, count: 2 }] });
+  env.weapon.grant(env.role, 'hidden', 24);
+  env.weapon.handle(env.ws, 780, req(5));
+  assert.deepEqual([...env.last(782).b.subarray(0, 2)], [5, 1], 'the page prints attrOk');
+  assert.equal(readHidden(env.last(781).b).attr, true);
+  env.weapon.handle(env.ws, 780, req(5));
+  assert.equal(env.last(782).b[1], 2, 'one-way: it cannot be toggled off');
+  assert.equal(env.role.weapon.hidden.attr, true);
+  // Grade 6 cannot be unsealed.
+  env.tick();
+  env.weapon.handle(env.ws, 780, req(6));
+  assert.equal(env.last(782).b[1], 2);
+  assert.equal(bagOf(env.role, 9654), 2);
+  env.weapon.grant(env.role, 'hidden', 25);
+  env.tick();
+  env.weapon.handle(env.ws, 780, req(6));
+  assert.deepEqual([...env.last(782).b.subarray(0, 2)], [6, 1]);
+  assert.equal(bagOf(env.role, 9654), 1);
+  assert.equal(readHidden(env.last(781).b).unsealed, true);
+  env.tick();
+  env.weapon.handle(env.ws, 780, req(6));
+  assert.equal(env.last(782).b[1], 2, 'only once');
+  // Without the stone: notice [68].
+  const dry = setup();
+  dry.weapon.grant(dry.role, 'hidden', 26);
+  dry.weapon.handle(dry.ws, 780, req(6));
+  assert.equal(dry.last(112).b.subarray(3).toString(), 'Số lượng [Đá Mở Khóa Ám Khí] của bạn không đủ');
 });
 
 test('bow and flute upgrades use their own rate and luck columns', () => {
@@ -358,7 +547,7 @@ test('learning a tiễn thuật needs its bí kíp and respects the bow step lim
   assert.deepEqual(env.role.weapon.bow.books, [skill.id, table.bowSkills[1].id]);
 });
 
-test('op 100 (the original GM grant) is refused on all three subsystems', () => {
+test('op 100 (the page\'s GM-only "Thử nghiệm" button) is refused on all three, with no invented text', () => {
   const env = setup();
   for (const [request, result] of [
     [780, 782],
@@ -369,7 +558,7 @@ test('op 100 (the original GM grant) is refused on all three subsystems', () => 
     env.weapon.handle(env.ws, request, req(100));
     assert.equal(env.last(result).b[0], 100);
     assert.equal(env.last(result).b[1], 2, 'status 2 = từ chối');
-    assert.ok(env.last(112), 'the player is told why');
+    assert.equal(env.last(112), undefined);
   }
   assert.equal(env.role.weapon.hidden.id, 0);
   assert.equal(env.role.weapon.bow.id, 0);
@@ -381,6 +570,7 @@ test('level gates come from the client (anqi 14, bow 60, xiao props.xiaoLevel)',
   const env = setup();
   env.role.level = 10;
   env.weapon.grant(env.role, 'hidden', 9);
+  env.role.weapon.hidden.use = false;
   env.weapon.handle(env.ws, 780, req(2, 1));
   assert.equal(env.role.weapon.hidden.use, false);
   assert.equal(env.last(782).b[1], 2);
@@ -388,31 +578,93 @@ test('level gates come from the client (anqi 14, bow 60, xiao props.xiaoLevel)',
   env.reset();
   env.weapon.handle(env.ws, 780, req(1));
   assert.ok(env.last(781));
+  // The flute's refusal is the client's own xiaoLow.
+  env.weapon.grant(env.role, 'xiao', 1);
+  env.weapon.handle(env.ws, 788, req(4, 1));
+  assert.equal(env.last(112).b.subarray(3).toString(), `Cấp ngài chưa đủ ${table.props.xiaoLevel}, không thể dùng chức năng này`);
 });
 
-test('the hidden weapon proc uses the captured trigger chance, cooldown and target count', () => {
-  const row = table.hidden.find((r) => r.id === 21);
-  const env = setup();
-  env.weapon.grant(env.role, 'hidden', row.id);
-  env.role.weapon.hidden.use = true;
-  // props.hiddenTriggerCount is per ten-thousand, so a roll above it never fires
-  env.setRolls([0.9999]);
-  assert.equal(env.weapon.fire(env.ws, 1000, [11, 12, 13, 14]), null);
+function fireSetup(id, options = {}) {
+  const env = setup(options);
+  env.weapon.grant(env.role, 'hidden', id);
+  Object.assign(env.role, { x: 100, y: 100 });
+  env.ws.entity = { id: env.role.id, x: 100, y: 100 };
+  return env;
+}
+const foe = (id, x, y, hp = 1000) => ({ id, x, y, hp });
+
+test('the proc rolls tribLv, respects coolMs, picks the primary plus the nearest in attackDis', () => {
+  const row = table.hidden.find((r) => r.id === 21); // grade 6: 3 targets, 27 tiles, tribLv 3500
+  const env = fireSetup(21);
+  const primary = foe(11, 105, 100),
+    others = [foe(12, 100, 130), foe(13, 101, 101), foe(14, 102, 102), foe(15, 200, 200), foe(16, 103, 100, 0)];
+  // tribLv is per ten-thousand: a roll at or above it never fires.
+  env.setRolls([row.tribLv / 10000]);
+  assert.equal(env.weapon.fire(env.ws, { atk: 1000, primary, others }), null);
+  env.setRolls([row.tribLv / 10000 - 0.0001]);
+  const shot = env.weapon.fire(env.ws, { atk: 1000, primary, others });
+  assert.deepEqual(shot.targets.map((t) => t.id), [11, 13, 14], 'primary, then the nearest live ones in reach');
+  assert.equal(shot.skill, row.skillId);
+  // At(atk, coef) = round(atk * coef / 10000): 35% of 1000.
+  assert.equal(shot.damage, Math.round((1000 * row.coef) / 10000));
+  assert.equal(shot.damage, 350);
+  assert.deepEqual(shot.buffs.map((b) => b.id), row.buffs);
+  const dot = shot.buffs.find((b) => b.id === 5005);
+  assert.deepEqual([dot.dps, dot.tickMs, dot.anqiDot, dot.sourceId, dot.name], [Math.round(350 * 0.09), 1000, true, env.role.id, 'Băng Phách Châm Sát']);
+  const fired = env.packets.filter((p) => p.id === 792);
+  assert.equal(fired.length, 1, 'once to the owner (no duplicate through the observer list)');
+  const b = fired[0].b;
+  assert.deepEqual([b.readInt32BE(0), b.readUInt32BE(4), b[8], b.readUInt32BE(9), b.readUInt32BE(13), b.readUInt32BE(17)], [row.id, env.role.id, 3, 11, 13, 14]);
+  assert.equal(env.role.weapon.hidden.progress, 1, '"Mỗi lần phát ra ám khí, độ luyện sẽ tăng 1 điểm"');
+  // Cooldown (coolMs 1300), then it fires again.
   env.setRolls([0]);
-  const shot = env.weapon.fire(env.ws, 1000, [11, 12, 13, 14]);
-  assert.equal(shot.targets.length, row.attackTargets);
-  assert.equal(shot.level, row.id);
-  assert.deepEqual(shot.buffs, row.buffs);
-  const fired = env.last(792).b;
-  assert.equal(fired.readInt32BE(0), row.id);
-  assert.equal(fired.readUInt32BE(4), env.role.id);
-  assert.equal(fired[8], row.attackTargets);
-  // still on cooldown
-  env.setRolls([0]);
-  assert.equal(env.weapon.fire(env.ws, 1000, [11]), null);
+  assert.equal(env.weapon.fire(env.ws, { atk: 1000, primary, others }), null);
   env.tick();
   env.setRolls([0]);
-  assert.ok(env.weapon.fire(env.ws, 1000, [11]));
+  assert.ok(env.weapon.fire(env.ws, { atk: 1000, primary, others }));
+  // Nothing in reach, not in use, or not owned: no shot.
+  env.tick();
+  env.setRolls([0]);
+  assert.equal(env.weapon.fire(env.ws, { atk: 1000, primary: foe(20, 300, 300), others: [] }), null);
+  env.role.weapon.hidden.use = false;
+  assert.equal(env.weapon.fire(env.ws, { atk: 1000, primary, others }), null);
+});
+
+test('the proc: +1000 atk with attr, x1.1 unsealed, and độ luyện notices [171] / [170]', () => {
+  const env = fireSetup(25);
+  env.role.weapon.hidden.attr = true;
+  env.role.weapon.hidden.unsealed = true;
+  env.setRolls([0]);
+  const shot = env.weapon.fire(env.ws, { atk: 1000, primary: foe(11, 101, 100) });
+  assert.equal(shot.damage, Math.round(Math.round((2000 * 4100) / 10000) * 1.1));
+  // Row 1 at 4999: one shot fills it and moves on to row 2.
+  const lv = fireSetup(1);
+  lv.role.weapon.hidden.progress = 4999;
+  lv.setRolls([0]);
+  lv.weapon.fire(lv.ws, { atk: 100, primary: foe(11, 101, 100) });
+  assert.deepEqual([lv.role.weapon.hidden.id, lv.role.weapon.hidden.progress], [2, 0]);
+  assert.equal(lv.last(112).b.subarray(3).toString(), 'Cấp luyện của ám khí đã tăng, uy lực sẽ mạnh hơn.');
+  assert.equal(readHidden(lv.last(781).b).id, 2, 'the panel hears about the new row at once');
+  // Row 4 at 4999: the bottleneck.
+  const cap = fireSetup(4);
+  cap.role.weapon.hidden.progress = 4999;
+  cap.setRolls([0]);
+  cap.weapon.fire(cap.ws, { atk: 100, primary: foe(11, 101, 100) });
+  assert.equal(cap.last(112).b.subarray(3).toString(), 'Ám khí đã đạt giới hạn, hãy mở giao diện ám khí lên nâng cấp!');
+  assert.equal(readHidden(cap.last(781).b).needUpgrade, true);
+  // A full bottleneck still fires, without gaining more.
+  cap.tick();
+  cap.setRolls([0]);
+  assert.ok(cap.weapon.fire(cap.ws, { atk: 100, primary: foe(11, 101, 100) }));
+  assert.equal(cap.role.weapon.hidden.progress, 5000);
+});
+
+test('ám khí kills are counted for achievements 61 / 62', () => {
+  const env = fireSetup(1);
+  env.weapon.counted(env.ws, 'kill');
+  env.weapon.counted(env.ws, 'kill');
+  env.weapon.counted(env.ws, 'pvp');
+  assert.deepEqual([env.role.weapon.hidden.kills, env.role.weapon.hidden.pvpKills], [2, 1]);
 });
 
 test('malformed bodies throw so the socket is closed, and unknown ids are passed on', () => {
@@ -421,6 +673,9 @@ test('malformed bodies throw so the socket is closed, and unknown ids are passed
   assert.equal(env.weapon.handle(env.ws, 999, req(1)), false);
   assert.throws(() => env.weapon.handle(env.ws, 780, Buffer.alloc(0)), /length/);
   assert.throws(() => env.weapon.handle(env.ws, 780, req(2)), /length/);
+  env.weapon.grant(env.role, 'hidden', 1);
+  assert.throws(() => env.weapon.handle(env.ws, 780, req(5, 0)), /length/);
+  assert.throws(() => env.weapon.handle(env.ws, 780, req(6, 0)), /length/);
   assert.throws(() => env.weapon.handle(env.ws, 784, req(4, 1)), /length/);
   assert.throws(() => env.weapon.handle(env.ws, 788, req(2, 0)), /length/);
   env.ws.ready = false;
@@ -438,6 +693,7 @@ test('inspecting another player answers the view packets', () => {
     },
     save: () => {},
     roleById: (id) => (id === other.id ? other : null),
+    statsOf: (r) => ({ atk: r === other ? 4321 : 0 }),
   });
   weapon.grant(other, 'hidden', 9);
   weapon.grant(other, 'xiao', 5);
@@ -451,6 +707,11 @@ test('inspecting another player answers the view packets', () => {
   );
   assert.equal(packets[0].b.readUInt32BE(0), other.id);
   assert.equal(packets[0].b.readUInt16BE(4), Buffer.from(other.name).length);
+  // S783 (reader ve): roleId, name, id, progress, level, levelMax, use, attr, unsealed, atk. atk is the
+  // inspected character's own attack, which the page turns into At(atk, coef).
+  const view = packets[0].b, at = 6 + Buffer.from(other.name).length;
+  assert.deepEqual([view.readInt32BE(at), view.readInt32BE(at + 8), view.readInt32BE(at + 12), view.readInt32BE(at + 19)], [9, 9, 12, 4321]);
+  assert.equal(view.length, at + 23);
   weapon.handle(ws, 780, i32(7, 99));
   assert.equal(packets.length, 3, 'an unknown role is ignored');
 });

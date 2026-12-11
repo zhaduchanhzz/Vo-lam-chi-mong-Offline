@@ -43,12 +43,32 @@ const learnable = cfg.skills.map((s) => {
   };
 });
 
+// The Trưởng Lão side quest in Tương Dương that opens Đan Điền: 510 "Đào Thực Tinh Túy" (level 65,
+// accept and hand-in at NPC 1724 in scene 20002), the only level-65 Trưởng Lão quest of the publisher
+// catalog. The client's two texts point at it: the guide's "Đan điền: mở sau nhiệm vụ của Trưởng Lão ở
+// Tương Dương" and the page's "Hoàn thành nhiệm vụ phụ tuyến cấp 65 có thể tu luyện cấp kế tiếp".
+// (The quest id is an inference from those texts; the catalog does not link the two.)
+const QUEST = 510;
+// What the page shows while S754 unlocked is 0 (chunk-3LTENEVM string 0x1f4, exported to main.js).
+const LOCKED_TEXT = "Hoàn thành nhiệm vụ phụ tuyến cấp 65 có thể tu luyện cấp kế tiếp";
+
 function init(r) {
   r.dantian ||= { level: 0, lucky: 0, learned: 0, nextActionAt: 0 };
   r.dantian.level = Math.max(0, Math.min(cfg.top, r.dantian.level | 0));
   r.dantian.lucky = Math.max(0, r.dantian.lucky | 0);
   r.dantian.learned &= (1 << cfg.top) - 1;
+  // Characters that already trained Đan Điền before the quest gate came back keep it.
+  if (typeof r.dantian.unlocked !== "boolean") r.dantian.unlocked = r.dantian.level > 0 || r.dantian.learned > 0;
   return r.dantian;
+}
+// Quest 510 handed in (or found completed at login, once): opens Đan Điền. questDone marks it handled,
+// so an admin who locks it again is not overruled at the next login.
+function questReward(r) {
+  const d = init(r);
+  if (d.questDone) return false;
+  d.questDone = true;
+  d.unlocked = true;
+  return true;
 }
 
 // [atk, def, crit, dodge, hp, mp, pp] — Đan Điền fills slots 0..4 only.
@@ -130,16 +150,15 @@ module.exports = function createDantian({
     });
   }
 
-  // `open` and `unlocked` are always 1 here. The original gated the panel on the Trưởng Lão quest in
-  // Tương Dương and each level on the cấp-65 side quest; this server has one captured quest, so a
-  // quest gate would make Đan Điền permanently unreachable. See the protocol doc.
+  // `open` stays 1 (the tab itself exists); `unlocked` follows quest 510. While it is 0 the page hides
+  // the qi movie and prints LOCKED_TEXT, and the Võ Học Đơn window lists no skill. See the protocol doc.
   function state(ws) {
     const r = ws.role,
       d = init(r);
     send(ws, S_STATE, (w) =>
       w
         .u8(1)
-        .u8(1)
+        .u8(d.unlocked ? 1 : 0)
         .u8(d.level)
         .i32(d.lucky)
         .u8(d.learned)
@@ -271,6 +290,7 @@ module.exports = function createDantian({
     }
     if (now() < d.nextActionAt)
       return refuse(ws, act, "Đợi thao tác Đan Điền trước hoàn tất.");
+    if (!d.unlocked) return refuse(ws, act, LOCKED_TEXT);
     if (act === ACT.Upgrade) return upgrade(ws, d);
     if (act === ACT.Learn) return learn(ws, d, value);
     // `Book` is declared in the client's action enum but never sent by this build; learning always
@@ -288,10 +308,22 @@ module.exports = function createDantian({
     state,
     config,
     skills: () => learnable.map((s) => ({ ...s })),
-    login: (ws) => state(ws),
+    // tasks.cjs onComplete: quest 510 opens Đan Điền.
+    questDone(ws, taskId) {
+      if (taskId !== QUEST || !questReward(ws.role)) return false;
+      save();
+      state(ws);
+      return true;
+    },
+    login(ws) {
+      if (ws.role.tasks?.completed?.[QUEST] && questReward(ws.role)) save();
+      state(ws);
+    },
   };
 };
 module.exports.init = init;
+module.exports.QUEST = QUEST;
+module.exports.LOCKED_TEXT = LOCKED_TEXT;
 module.exports.add = add;
 module.exports.tiers = tiers;
 module.exports.learnable = learnable;

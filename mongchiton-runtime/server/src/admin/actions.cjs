@@ -23,6 +23,9 @@ const vanBaoState = require('../gameplay/van-bao.cjs');
 // Mirrored-build features read out of this client's chunks.
 const biguanState = require('../gameplay/biguan.cjs');
 const voiceState = require('../gameplay/voice.cjs');
+// Ám khí / cung (quest 508 / 509 in-game) and the Đan Điền quest gate (quest 510).
+const weaponState = require('../gameplay/weapon.cjs');
+const dantianState = require('../gameplay/dantian.cjs');
 const partyChangeRules = require('../../data/party-change.json');
 const kungfuTable = require('../../../resolved-data/client-data/kungfu.json');
 const itemBuffRules = require('../gameplay/item-buffs.cjs');
@@ -874,8 +877,66 @@ function voice(r, b) {
   return `Chặn thoại: ${v.muted.length} người. Dùng { clearMutes: true } để xóa.`;
 }
 
+// Binh khí and Đan Điền: what quests 508 (ám khí), 509 (cung) and 510 (Đan Điền) hand out in-game,
+// granted or taken back directly. A grant never touches questDone, so a character who later hands the
+// quest in keeps the admin's weapon (questReward leaves an owned weapon alone) and a removal after the
+// quest is not overruled at the next login.
+function weapon(r, b) {
+  const s = weaponState.init(r);
+  const hiddenRows = weaponState.table.hidden, bowRows = weaponState.table.bow;
+  if (b.kind === 'hidden') {
+    const h = s.hidden;
+    if (b.id === 0) {
+      Object.assign(h, { id: 0, progress: 0, luck: 0, use: false, attr: false, unsealed: false });
+      return 'Đã gỡ Ám khí.';
+    }
+    const id = b.id === undefined ? h.id || 1 : int(b.id, 1, hiddenRows.length, 'Bậc ám khí');
+    const row = hiddenRows.find(v => v.id === id);
+    // Validate everything before touching the role, so a refused edit changes nothing.
+    const progress = b.progress === undefined ? undefined : int(b.progress, 0, row.mastery, 'Độ thuần thục');
+    const luck = b.luck === undefined ? undefined : int(b.luck, 0, row.upMaxCnt * weaponState.hidden.LUCK_STEP, 'Điểm may mắn');
+    if (b.unsealed === true && row.grade < 7) throw new AdminError('Giải phong cần ám khí từ phẩm 7.');
+    if (id !== h.id) weaponState.grant(r, 'hidden', id);
+    if (progress !== undefined) h.progress = progress;
+    if (luck !== undefined) h.luck = luck;
+    for (const key of ['use', 'attr', 'unsealed']) if (typeof b[key] === 'boolean') h[key] = b[key];
+    if (row.grade < 7) h.unsealed = false;
+    weaponState.init(r); // clamps progress and carries a full bar over, like training in-game
+    const now = hiddenRows.find(v => v.id === h.id);
+    return `Ám khí → ${now.name} (bậc ${now.id}/${hiddenRows.length}, phẩm ${now.grade}), thuần thục ${h.progress}/${now.mastery}${h.use ? ', đang dùng' : ''}.`;
+  }
+  if (b.kind === 'bow') {
+    if (b.id === 0) { Object.assign(s.bow, { id: 0, use: false, lucky: 0 }); return 'Đã gỡ Cung.'; }
+    const id = int(b.id, 1, bowRows.length, 'Bậc cung');
+    if (id !== s.bow.id) weaponState.grant(r, 'bow', id);
+    return `Cung → ${bowRows.find(v => v.id === id).name} (bậc ${id}/${bowRows.length}).`;
+  }
+  if (b.kind === 'dantian') {
+    if (typeof b.unlocked !== 'boolean') throw new AdminError('Cần chọn mở hoặc khóa Đan Điền.');
+    dantianState.init(r).unlocked = b.unlocked;
+    return b.unlocked ? 'Đã mở Đan Điền.' : 'Đã khóa Đan Điền (cấp đã luyện được giữ nguyên).';
+  }
+  throw new AdminError('Loại binh khí không hợp lệ.');
+}
+function weaponSummary(r) {
+  const s = weaponState.init(r), d = dantianState.init(r);
+  const hRow = weaponState.table.hidden.find(v => v.id === s.hidden.id), bRow = weaponState.table.bow.find(v => v.id === s.bow.id);
+  return {
+    hidden: {
+      id: s.hidden.id, name: hRow?.name || '', grade: hRow?.grade || 0, max: weaponState.table.hidden.length,
+      progress: s.hidden.progress, mastery: hRow?.mastery || 0, luck: s.hidden.luck,
+      luckMax: (hRow?.upMaxCnt || 0) * weaponState.hidden.LUCK_STEP,
+      use: s.hidden.use === true, attr: s.hidden.attr === true, unsealed: s.hidden.unsealed === true,
+      questDone: s.hidden.questDone === true, quest: weaponState.QUEST.hidden,
+    },
+    bow: { id: s.bow.id, name: bRow?.name || '', max: weaponState.table.bow.length, questDone: s.bow.questDone === true, quest: weaponState.QUEST.bow },
+    dantian: { unlocked: d.unlocked, level: d.level, questDone: d.questDone === true, quest: dantianState.QUEST },
+  };
+}
+
 const ACTIONS = {
   basic: { run: basic, live: true },
+  weapon: { run: weapon, live: true },
   biguan: { run: biguan, live: true },
   voice: { run: voice, live: true },
   sect: { run: sect, live: true },
@@ -917,6 +978,6 @@ const ACTIONS = {
 };
 
 module.exports = {
-  ACTIONS, AdminError, int, MONEY_MAX, MAX_COUNT, TRAINING_STANCES, upgradeItems, kungfuSummary, amuletSummary,
+  ACTIONS, AdminError, int, MONEY_MAX, MAX_COUNT, TRAINING_STANCES, upgradeItems, kungfuSummary, amuletSummary, weaponSummary,
   POINT_NAMES, HEAD_MIN, HEAD_MAX, GUILD_RANKS, taskDefinitions, gearSets,
 };

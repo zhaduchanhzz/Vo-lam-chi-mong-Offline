@@ -110,12 +110,18 @@ by the server in S750.
   `tab 3 / 4 / 5 → 其他绝学` (khác), anything else hidden. `schoolSkills` / `gangsterSkills` /
   `otherSkills` are therefore not invented — `dantian.cjs` rebuilds them from `skills.json` on load
   so the two tables cannot drift.
-- Quest gates, recorded but **deliberately not enforced on this server**: the panel unlock
-  "Đan điền: mở sau nhiệm vụ của Trưởng Lão ở Tương Dương" and the per-level
-  "Hoàn thành nhiệm vụ phụ tuyến cấp 65 có thể tu luyện cấp kế tiếp". There is only one captured
-  quest in this tree, so either gate would make Đan Điền permanently unreachable. `open` and
-  `unlocked` are hard-coded to 1; the character-level requirement 61 (guide step `dan-dien`,
-  feature flag `0x82c`) is kept, as is each skill's own `needLevel` 65.
+- **Quest gate, enforced since 2026-12-11** (as in the original): the guide's
+  "Đan điền: mở sau nhiệm vụ của Trưởng Lão ở Tương Dương" and the page's
+  "Hoàn thành nhiệm vụ phụ tuyến cấp 65 có thể tu luyện cấp kế tiếp" (`chunk-3LTENEVM` string
+  0x1f4). The publisher catalog (`server/data/tasks.json`) has exactly one level-65 Trưởng Lão quest
+  in Tương Dương: **510 "Đào Thực Tinh Túy"** (NPC 1724, scene 20002). The link 510 → Đan Điền is
+  **inferred** from those two texts; the catalog itself does not name the reward. `open` stays 1;
+  `unlocked` is the role's `dantian.unlocked`, set when 510 is handed in (`tasks.cjs` `onComplete` →
+  `dantian.questDone`) or found completed at login. While it is 0 the page shows the text above and
+  hides the centre animation and the skills, and the server refuses `Upgrade`, `Learn` and `Book`
+  with that same client text (`Panel` still answers). A character who already trained Đan Điền
+  (`level > 0` or any learned skill) starts unlocked. The character-level requirement 61 (guide
+  step `dan-dien`, feature flag `0x82c`) is kept, as is each skill's own `needLevel` 65.
 
 ## What was implemented, and with which numbers
 
@@ -199,5 +205,8 @@ Deliberate omissions, so nothing is faked:
 | `lucky` | 0..`levels[level].luckyMax` | banked chúc phúc |
 | `learned` | bitmask, bit *i* = `skills[i]` = 58001 + *i* | learned võ học |
 
-`open` and `unlocked` are not role fields: they are always 1 (see the quest-gate note above).
-`init()` clamps all three, so a hand-edited value cannot desync the panel.
+| `unlocked` | boolean | quest 510 handed in (or opened by the admin `weapon` action, kind `dantian`) |
+
+`open` is not a role field: it is always 1. `init()` clamps the numeric fields, so a hand-edited
+value cannot desync the panel. `questDone` records that quest 510 was rewarded, so an admin who
+locks Đan Điền again is not overruled at the next login.

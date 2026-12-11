@@ -235,6 +235,16 @@ Tắt game server và sao lưu file state trước khi nạp.
 
 ## Changelog
 
+**2026-12-11: Ám khí rebuilt; ám khí, bow and Đan điền come from their quests again**
+- **Quest gates as in the original** (decision D1): ám khí comes from quest 508 "Sát thủ bóng tối" (level 14) and the first bow from quest 509 "Thần Tiễn Xạ Nhật" (level 60), both at Trưởng Lão in Tương Dương. Đan điền training opens after quest 510 "Đào Thực Tinh Túy" (level 65; the quest id is inferred from the client texts). `tasks.cjs` calls `onComplete` on hand-in; a quest already completed is rewarded once at login. The level grants are gone. Characters who already own an ám khí or bow, or already trained Đan điền, keep it.
+- **Client text patches removed**: `client-patches.cjs` keeps its machinery with an empty list, so the client shows its own quest texts again and served files are byte-identical with `CLIENT_PATCHES` on or off.
+- **Admin**: the "Binh khí và Đan Điền" card (`weapon` action) grants, edits or removes ám khí (bậc, thuần thục, may mắn, use, attr, giải phong) and bow, and opens or locks Đan điền.
+- **S109 field order fixed** to the client's reader: `u32 attacker, u32 target, i32 skill, i32 dmg, u8 flags, i32 hp` (`combat/attack-packet.cjs` is the one writer). Before this, the server wrote these fields in a different order from the one the client reads.
+- **Ám khí progression**: S781 `level`/`levelMax` are the row and the grade's last row, so the "Nâng cấp" button lights at the bottleneck; training carries over between rows; the next grade is the first row of grade + 1. Upgrade luck is count-based (INFERRED: no success before `upMinCnt` failures, guaranteed after `upMaxCnt`, 5 luck per failure). Op 5 (attr +1000), op 6 (giải phong, grade 7 + Đá Mở Khóa) and op 7 (view with real attack) work; op 100 is refused silently. Notices come from the Võ Lâm Chi Mệnh notice table, the level refusal from the client.
+- **Ám khí fires in combat**: every landed attack may throw it (`tribLv/10000`, `coolMs`, `attackDis`, `attackTargets`); damage is the client's `round(atk × coef / 10000)`, pure in PvP; S792 + S109 with the ám khí skill id; status effects 5001-5006 with LOCAL durations, slows and bleed. Kills feed achievements 5135 / 5137 (childKind 61 / 62).
+- **Materials (LOCAL drops)**: Đá Ám Khí from level 14, Bia Ám Khí from 30, Bia Thần Kỳ and Đá Mở Khóa Ám Khí from bosses (`server/data/drop-rules.json`).
+- Docs: `PROTOCOL-BINH-KHI.md`, `FEATURE-UNLOCKS.md`, `PROTOCOL-DAN-DIEN.md`, `PROTOCOL-THANH-TUU.md`.
+
 **2026-12-11: Giáng Long Thập Bát Chưởng texts and MP cost**
 - **Original texts only** (`gameplay/gl18.cjs`): every server notice of the tab is now the original wording. The level gate is the client's own `Bi[]` text with no trailing period. `a.skip`/`a.already` come from chunk-TT4VHDC7. The rest (max thức, not enough copper, not enough Bí Kíp, the two tổ hợp refusals) come from the Võ Lâm Chi Mệnh notice table, because the Mộng Chí Tôn client defines no text for them. A success now sends notice-table 1920 `Lĩnh ngộ [<thức>] Thành công!`. A closed mix slot, which the page never sends, gets no invented text, only S772. Sources are listed per string in `docs/PROTOCOL-DOC-CO.md`.
 - **Item shortage** (`kungfu-common.cjs take()`, shared with Dịch Cân Kinh, whose text was invented too) is notice-table 68 `Số lượng [<item>] của bạn không đủ`.
