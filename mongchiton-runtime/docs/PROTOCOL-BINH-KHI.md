@@ -258,6 +258,18 @@ notice table (`resolved-data/volamcm-licensed/raw/bdb3a6e6/assets/notice-table.j
 [171] row up. Refusals with no original text (op 100, not owned, throttled) get S782 status 2 and no
 message.
 
+The bow page uses the same rules. The client prints its own `upOk` ("Thăng cấp cung tiễn thành
+công!") for an upgrade's status 1, so the server sends no success notice. It does print `notArrow`
+("Vật phẩm này không phải cung tiễn", also notice [1747]) for an item that is not an arrow. The other
+bow texts come from the notice table: [1739] no bow, [1742] top step, [66]/[67]/[68] short of copper,
+chân khí or an item (also used by the flute), [1738] bag full when taking arrows out, [1463] learning
+a tiễn thuật with no bow, [1465] tiễn thuật already learned, [3785] the bow step allows no more tiễn
+thuật, [1466] tiễn thuật learned, and [1746] "Bạn nhận được $0" when a cung or ống tiêu item is used.
+Two quiver refusals (slot already loaded, that arrow already loaded) have no original text and are
+marked LOCAL. A malformed slot, an unknown tiễn thuật id or an unknown op get S786 status 2 only. A
+bow item never gives a first bow, because that comes only from quest 509. With no bow it is refused
+with [1739] and stays in the bag, and below level 60 it is refused with the level text.
+
 ## Hits: S109 field order
 
 Every attack result, the ám khí shot included, is S109 in the order the client's reader

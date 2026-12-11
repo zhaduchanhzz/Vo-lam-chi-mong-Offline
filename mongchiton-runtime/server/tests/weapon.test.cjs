@@ -716,14 +716,71 @@ test('inspecting another player answers the view packets', () => {
   assert.equal(packets.length, 3, 'an unknown role is ignored');
 });
 
-test('using a cung or ống tiêu item is how one is acquired', () => {
+test('a cung item only upgrades a quest-509 bow; an ống tiêu item is how one is acquired', () => {
   const env = setup();
-  const item = { id: table.bow[0].itemId, count: 1 };
+  const text = () => env.last(112).b.subarray(3).toString();
   assert.equal(env.weapon.use(env.ws, { id: 900001, count: 1 }), false);
-  assert.equal(env.weapon.use(env.ws, item), true);
+  // No bow yet: the first one is quest 509's reward, so the item is refused with [1739] and kept.
+  const second = { id: table.bow[1].itemId, count: 1 };
+  assert.equal(env.weapon.use(env.ws, second), true);
+  assert.equal(env.role.weapon.bow.id, 0);
+  assert.equal(second.count, 1);
+  assert.equal(text(), create.BOW_NOTICE.none);
+  // Below level 60 even an owner is refused.
+  env.weapon.grant(env.role, 'bow', table.bow[0].id);
+  env.role.level = 59;
+  assert.equal(env.weapon.use(env.ws, second), true);
   assert.equal(env.role.weapon.bow.id, table.bow[0].id);
-  assert.equal(item.count, 0);
+  assert.equal(second.count, 1);
+  env.role.level = 80;
+  assert.equal(env.weapon.use(env.ws, second), true);
+  assert.equal(env.role.weapon.bow.id, table.bow[1].id);
+  assert.equal(second.count, 0);
+  assert.equal(text(), 'Bạn nhận được ' + table.bow[1].name, 'notice-table [1746]');
   const flute = { id: table.dongxiao[0].itemId, count: 1 };
   assert.equal(env.weapon.use(env.ws, flute), true);
   assert.equal(env.role.weapon.xiao.id, table.dongxiao[0].id);
+});
+
+test('bow refusals use the client and notice-table texts; an upgrade sends no notice of its own', () => {
+  const env = setup({ bag: [{ id: 31101, count: 1 }] });
+  const text = () => env.last(112)?.b.subarray(3).toString();
+  for (const body of [req(3, 1), new Writer().u8(4).u8(1).i32(31101).bytes(), req(2, 0)]) {
+    env.reset();
+    env.weapon.handle(env.ws, 784, body);
+    assert.equal(text(), 'Bạn không có cung tiễn', 'notice-table [1739]');
+  }
+  env.weapon.handle(env.ws, 784, i32(6, table.bowSkills[0].id));
+  assert.equal(text(), 'Bạn không có Cung, không thể dùng bí kíp tiễn thuật', 'notice-table [1463]');
+  env.weapon.grant(env.role, 'bow', 1);
+  env.weapon.handle(env.ws, 784, new Writer().u8(4).u8(1).i32(99999).bytes());
+  assert.equal(text(), 'Vật phẩm này không phải cung tiễn', 'client notArrow');
+  env.reset();
+  env.weapon.handle(env.ws, 784, new Writer().u8(4).u8(3).i32(31101).bytes());
+  assert.equal(env.last(112), undefined, 'a malformed slot gets the bare status 2');
+  assert.equal(env.last(786).b[1], 2);
+  // Short of material: [68], short of copper: [66].
+  env.tick();
+  env.weapon.handle(env.ws, 784, req(2, 0));
+  assert.match(text(), /^Số lượng \[.+\] của bạn không đủ$/);
+  const bow = table.bow.find((r) => r.id === 1);
+  const rich = setup({ bag: [{ id: bow.goodsId, count: 99 }] });
+  rich.weapon.grant(rich.role, 'bow', 1);
+  rich.role.copper = 0;
+  rich.weapon.handle(rich.ws, 784, req(2, 0));
+  assert.equal(rich.last(112).b.subarray(3).toString(), 'Đồng của bạn không đủ');
+  // Success: the page prints its own upOk, so no S112 goes out.
+  rich.role.copper = 10_000_000;
+  rich.role.weapon.bow.lucky = bow.upMax;
+  rich.reset();
+  rich.tick();
+  rich.setRolls([0]);
+  rich.weapon.handle(rich.ws, 784, req(2, 0));
+  assert.equal(rich.role.weapon.bow.id, 2);
+  assert.equal(rich.last(112), undefined);
+  // Top step: [1742].
+  rich.weapon.grant(rich.role, 'bow', table.bow.at(-1).id);
+  rich.tick();
+  rich.weapon.handle(rich.ws, 784, req(2, 0));
+  assert.equal(rich.last(112).b.subarray(3).toString(), 'Cung này đã đạt cấp cao nhất');
 });

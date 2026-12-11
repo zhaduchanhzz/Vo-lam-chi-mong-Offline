@@ -63,6 +63,20 @@ const HIDDEN_NOTICE = Object.freeze({
   bottleneck: 'Ám khí đã đạt giới hạn, hãy mở giao diện ám khí lên nâng cấp!', // [170]
   levelUp: 'Cấp luyện của ám khí đã tăng, uy lực sẽ mạnh hơn.', // [171]
 });
+// Bow notices. notArrow is the client's own (chunk-X7RXBXQZ notArrow, also notice-table [1747]); the
+// rest come from the same notice table, id in brackets. The client prints its own upOk ("Thăng cấp cung
+// tiễn thành công!") for an upgrade's status 1, so the server sends no success notice for it.
+const BOW_NOTICE = Object.freeze({
+  none: 'Bạn không có cung tiễn', // [1739]
+  top: 'Cung này đã đạt cấp cao nhất', // [1742]
+  notArrow: 'Vật phẩm này không phải cung tiễn', // client notArrow, [1747]
+  bagFull: 'Thêm vật phẩm thất bại. Hãy kiểm tra túi.', // [1738]
+  noBowBook: 'Bạn không có Cung, không thể dùng bí kíp tiễn thuật', // [1463]
+  bookKnown: 'Tiễn thuật này đã mở rộng, không thể mở rộng tiếp', // [1465]
+  bookOk: 'Mở rộng tiễn thuật thành công, bỏ cung tiễn vào có thể bắn tiễn', // [1466]
+  bowTooLow: 'Cấp Cung Tiễn quá thấp không thể học tiễn thuật này, hãy tăng cấp trước', // [3785]
+  received: (name) => `Bạn nhận được ${name}`, // [1746]
+});
 // Ám khí status effects (weapon.json buffs 5001-5006: name, icon and text are captured; the client says
 // "thời gian duy trì tương đối dài" and "tỉ lệ mất máu liên quan đến lực tấn công" but gives no
 // numbers). Durations, the slow factors (applied in gameplay.movementSpeed / combat/timing.cjs) and the
@@ -127,14 +141,15 @@ function itemName(id) {
   );
 }
 
-// What pay() would refuse, or null: { why: 'copper' | 'zhenqi' | 'item', id, text }.
+// What pay() would refuse, or null: { why: 'copper' | 'zhenqi' | 'item', id, text }. `text` is the
+// original notice [66] / [67] / [68] (HIDDEN_NOTICE), shown by all three pages.
 function shortOf(r, copper, zhenqi, needs) {
-  if ((r.copper || 0) < copper) return { why: 'copper', id: 0, text: 'Không đủ đồng.' };
+  if ((r.copper || 0) < copper) return { why: 'copper', id: 0, text: HIDDEN_NOTICE.copper };
   if (zhenqi > 0 && r.zhenqi && r.zhenqi.now < zhenqi)
-    return { why: 'zhenqi', id: 0, text: 'Không đủ chân khí.' };
+    return { why: 'zhenqi', id: 0, text: HIDDEN_NOTICE.zhenqi };
   for (const [ids, count] of needs)
     if (ids.reduce((n, id) => n + bagCount(r, id), 0) < count)
-      return { why: 'item', id: ids[0], text: 'Không đủ ' + itemName(ids[0]) + '.' };
+      return { why: 'item', id: ids[0], text: HIDDEN_NOTICE.item(itemName(ids[0])) };
   return null;
 }
 
@@ -498,11 +513,6 @@ module.exports = function createWeapon({
       return { needs: [[[BIA_THAN_KY], 1]], short: null };
     return { needs, short };
   }
-  function hiddenShortText(short) {
-    if (short.why === 'copper') return HIDDEN_NOTICE.copper;
-    if (short.why === 'zhenqi') return HIDDEN_NOTICE.zhenqi;
-    return HIDDEN_NOTICE.item(itemName(short.id));
-  }
   // Body sizes of C780 per op (the store writers in main.js): a wrong size closes the socket even
   // when the op would be refused anyway.
   const HIDDEN_LENGTH = { 2: 2, 3: 2, 4: 2, 5: 1, 6: 1, 7: 5 };
@@ -560,7 +570,7 @@ module.exports = function createWeapon({
       if (s.hidden.unsealed || row.grade < UNSEAL_GRADE) return refuse(null);
       if (throttled(s.hidden)) return refuse(null);
       const err = pay(ws.role, 0, 0, [[[UNSEAL_ITEM], 1]]);
-      if (err) return refuse(hiddenShortText(err));
+      if (err) return refuse(err.text);
       s.hidden.unsealed = true;
       hiddenResult(ws, op, 1, 0, 1);
       hiddenState(ws);
@@ -580,7 +590,7 @@ module.exports = function createWeapon({
       const count = Math.min(b[1] === 2 ? stock : 1, need);
       if (count < 1 || stock < count) return refuse(HIDDEN_NOTICE.item(itemName(ITEM.hiddenStone)));
       const err = pay(ws.role, 0, 0, [[[ITEM.hiddenStone], count]]);
-      if (err) return refuse(hiddenShortText(err));
+      if (err) return refuse(err.text);
       const name = row.name;
       const step = addHiddenProgress(s, count * props.xiaoStonePoints);
       hiddenResult(ws, op, 1, 0, s.hidden.progress);
@@ -596,7 +606,7 @@ module.exports = function createWeapon({
     if (!hiddenNeedsUpgrade(s)) return refuse(HIDDEN_NOTICE.notFull);
     if (throttled(s.hidden)) return refuse(null, s.hidden.luck);
     const cost = hiddenCost(ws.role, row);
-    if (cost.short) return refuse(hiddenShortText(cost.short), s.hidden.luck);
+    if (cost.short) return refuse(cost.short.text, s.hidden.luck);
     pay(ws.role, row.upCopper, row.upZhenqi, cost.needs);
     if (hiddenRoll(row, s.hidden.luck, random)) {
       s.hidden.id = next.id;
@@ -636,8 +646,10 @@ module.exports = function createWeapon({
       bowResult(ws, op, 2);
       return true;
     }
+    // Refusals with an original text show it; LOCAL marks the few with no original counterpart, and
+    // the rest (only a malformed client sends them) get the bare status 2.
     const refuse = (text) => {
-      notice(ws, text);
+      if (text) notice(ws, text);
       bowResult(ws, op, 2);
       bowState(ws);
       return true;
@@ -646,7 +658,7 @@ module.exports = function createWeapon({
     const row = bowRow(s);
     if (op === 3) {
       if (b.length !== 2) throw Error('weapon bow use length');
-      if (!row) return refuse('Chưa có cung để sử dụng.');
+      if (!row) return refuse(BOW_NOTICE.none);
       s.bow.use = b[1] === 1;
       s.bow.visible = s.bow.use;
       bowResult(ws, op, 1, s.bow.use ? 1 : 0);
@@ -658,16 +670,16 @@ module.exports = function createWeapon({
       if (b.length !== 6) throw Error('weapon bow install length');
       const slot = b[1],
         arrow = b.readInt32BE(2);
-      if (!row) return refuse('Chưa có cung để lắp tiễn.');
-      if (slot !== 1 && slot !== 2) return refuse('Ô tiễn không hợp lệ.');
-      if (!ARROWS.has(arrow)) return refuse('Vật phẩm này không phải mũi tên.');
+      if (!row) return refuse(BOW_NOTICE.none);
+      if (slot !== 1 && slot !== 2) return refuse(null);
+      if (!ARROWS.has(arrow)) return refuse(BOW_NOTICE.notArrow);
       const target = s.bow.slots[slot - 1];
-      if (target.count > 0) return refuse('Hãy tháo tiễn trong ô này trước.');
+      if (target.count > 0) return refuse('Hãy tháo tiễn trong ô này trước.'); // LOCAL
       if (s.bow.slots.some((it) => it.item === arrow && it.count > 0))
-        return refuse('Loại tiễn này đã được lắp.');
+        return refuse('Loại tiễn này đã được lắp.'); // LOCAL
       if (throttled(s.bow)) return true;
       const count = bagCount(ws.role, arrow);
-      if (count < 1) return refuse('Không có ' + itemName(arrow) + ' trong hành trang.');
+      if (count < 1) return refuse(HIDDEN_NOTICE.item(itemName(arrow)));
       const err = pay(ws.role, 0, 0, [[[arrow], count]]);
       if (err) return refuse(err.text);
       target.item = arrow;
@@ -680,12 +692,12 @@ module.exports = function createWeapon({
     if (op === 5) {
       if (b.length !== 2) throw Error('weapon bow uninstall length');
       const slot = b[1];
-      if (slot !== 1 && slot !== 2) return refuse('Ô tiễn không hợp lệ.');
+      if (slot !== 1 && slot !== 2) return refuse(null);
       const target = s.bow.slots[slot - 1];
-      if (target.count < 1) return refuse('Ô tiễn đang trống.');
+      if (target.count < 1) return refuse(null);
       if (throttled(s.bow)) return true;
       if (inventory && !inventory.grant(ws.role, target.item, target.count))
-        return refuse('Túi đã đầy, không thể tháo tiễn.');
+        return refuse(BOW_NOTICE.bagFull);
       const given = target.item;
       target.item = 0;
       target.count = 0;
@@ -699,26 +711,25 @@ module.exports = function createWeapon({
       // The panel sends the bí kíp's item id; the captured table has no book item ids, so the
       // local server uses the skill id for both (noted in docs/PROTOCOL-BINH-KHI.md).
       const skill = BOW_SKILLS.get(b.readInt32BE(1));
-      if (!row) return refuse('Chưa có cung để học tiễn thuật.');
-      if (!skill) return refuse('Tiễn thuật không hợp lệ.');
-      if (s.bow.books.includes(skill.id)) return refuse('Đã học tiễn thuật này.');
-      if (s.bow.books.length >= row.maxSkill)
-        return refuse('Cung hiện tại chỉ học được ' + row.maxSkill + ' tiễn thuật.');
+      if (!row) return refuse(BOW_NOTICE.noBowBook);
+      if (!skill) return refuse(null);
+      if (s.bow.books.includes(skill.id)) return refuse(BOW_NOTICE.bookKnown);
+      if (s.bow.books.length >= row.maxSkill) return refuse(BOW_NOTICE.bowTooLow);
       if (throttled(s.bow)) return true;
       const err = pay(ws.role, 0, 0, [[[skill.id], 1]]);
-      if (err) return refuse('Thiếu ' + skill.bookName + '.');
+      if (err) return refuse(HIDDEN_NOTICE.item(skill.bookName));
       s.bow.books.push(skill.id);
       bowResult(ws, op, 1, skill.id);
       bowState(ws);
       changed(ws);
-      notice(ws, 'Đã học ' + skill.name + '.');
+      notice(ws, BOW_NOTICE.bookOk); // the page prints nothing for op 6 itself
       return true;
     }
-    if (op !== 2) return refuse('Thao tác cung không hợp lệ.');
+    if (op !== 2) return refuse(null);
     if (b.length !== 2) throw Error('weapon bow upgrade length');
     const next = bowNext(s);
-    if (!row) return refuse('Chưa có cung để nâng cấp.');
-    if (!next) return refuse('Cung đã đạt bậc cao nhất.');
+    if (!row) return refuse(BOW_NOTICE.none);
+    if (!next) return refuse(BOW_NOTICE.top);
     if (throttled(s.bow)) return true;
     // lucky 0 is the plain upgrade; the panel's "dùng Thần" button sends 2, which spends
     // Long Thú Cân (Thần) instead. The table carries no cost for it, so 1 piece for a
@@ -729,7 +740,6 @@ module.exports = function createWeapon({
       s.bow.id = next.id;
       s.bow.lucky = 0;
       bowResult(ws, op, 1, next.id);
-      notice(ws, 'Cung đã tiến bậc: ' + next.name + '.');
       bowState(ws);
       changed(ws);
       return true;
@@ -744,7 +754,6 @@ module.exports = function createWeapon({
       s.bow.id = next.id;
       s.bow.lucky = 0;
       bowResult(ws, op, 1, next.id);
-      notice(ws, 'Cung đã tiến bậc: ' + next.name + '.');
     } else {
       s.bow.lucky = nextLuck(rule, s.bow.lucky);
       bowResult(ws, op, 0, s.bow.lucky);
@@ -953,8 +962,9 @@ module.exports = function createWeapon({
       reconcile(ws.role);
       state(ws);
     },
-    // Using a cung or ống tiêu item is how a player gets a better one (the first bow comes from quest
-    // 509); ám khí only comes from quest 508.
+    // Using a cung or ống tiêu item is how a player gets a better one. The first bow comes only from
+    // quest 509 (D1), so a bow item only upgrades a bow already owned; ám khí only comes from quest 508.
+    // Both kinds keep the panel's level gate. A refusal leaves the item in the bag.
     use(ws, item) {
       const bowDef = table.bow.find((row) => row.itemId === item.id);
       const xiaoDef = table.dongxiao.find((row) => row.itemId === item.id);
@@ -962,8 +972,16 @@ module.exports = function createWeapon({
       const s = init(ws.role);
       const kind = bowDef ? 'bow' : 'xiao',
         def = bowDef || xiaoDef;
+      if (!levelOk(ws, kind)) {
+        notice(ws, tooLow(kind));
+        return true;
+      }
+      if (kind === 'bow' && !s.bow.id) {
+        notice(ws, BOW_NOTICE.none);
+        return true;
+      }
       if (s[kind].id >= def.id) {
-        notice(ws, 'Binh khí hiện tại đã tốt hơn vật phẩm này.');
+        notice(ws, 'Binh khí hiện tại đã tốt hơn vật phẩm này.'); // LOCAL: no original text
         return true;
       }
       item.count--;
@@ -971,7 +989,7 @@ module.exports = function createWeapon({
       if (kind === 'bow') bowState(ws);
       else xiaoState(ws);
       changed(ws);
-      notice(ws, 'Đã nhận ' + def.name + '.');
+      notice(ws, BOW_NOTICE.received(def.name));
       return true;
     },
     handle(ws, id, b) {
@@ -992,6 +1010,7 @@ module.exports.NEED_LEVEL = NEED_LEVEL;
 module.exports.luckRules = luckRules;
 module.exports.grant = grantPart;
 module.exports.QUEST = QUEST;
+module.exports.BOW_NOTICE = BOW_NOTICE;
 module.exports.hidden = Object.freeze({
   gradeLast, hiddenNextRow, addProgress: addHiddenProgress, roll: hiddenRoll, damage: hiddenDamage,
   needsUpgrade: hiddenNeedsUpgrade, LUCK_STEP: HIDDEN_LUCK_STEP, NOTICE: HIDDEN_NOTICE, TOO_LOW: HIDDEN_TOO_LOW,

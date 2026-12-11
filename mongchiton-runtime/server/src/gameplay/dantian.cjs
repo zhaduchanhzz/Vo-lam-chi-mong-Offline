@@ -176,8 +176,12 @@ module.exports = function createDantian({
     );
   }
 
+  // Refusal texts come from the client where it has one (LOCKED_TEXT), else from the closest original
+  // source, Võ Lâm Chi Mệnh's notice table (resolved-data/volamcm-licensed/raw/bdb3a6e6/assets/
+  // notice-table.json, id in brackets). LOCAL marks a text with no original counterpart; a refusal with
+  // no text (throttle, malformed op) only gets the result packet.
   function refuse(ws, act, text) {
-    send(ws, S_NOTICE, (w) => w.u8(1).str(text));
+    if (text) send(ws, S_NOTICE, (w) => w.u8(1).str(text));
     result(ws, act, STATUS.Refused);
     state(ws);
     return true;
@@ -196,10 +200,10 @@ module.exports = function createDantian({
           .reduce((n, it) => n + it.count, 0) < count
       )
         return (
-          "Không đủ " +
+          "Số lượng [" +
           (cfg.items.find((it) => it.id === id)?.name || "vật phẩm") +
-          "."
-        );
+          "] của bạn không đủ"
+        ); // notice-table [68]
     for (const [id, count] of need) {
       let left = count;
       for (const it of slots)
@@ -221,8 +225,9 @@ module.exports = function createDantian({
 
   function upgrade(ws, d) {
     const r = ws.role;
-    if (d.level >= cfg.top) return refuse(ws, ACT.Upgrade, "Đan Điền đã đạt cấp cao nhất.");
-    if ((r.level || 0) < cfg.minLevel)
+    if (d.level >= cfg.top)
+      return refuse(ws, ACT.Upgrade, "Cấp Đan Điền đã đạt cấp cao nhất, không cần nâng cấp tiếp"); // [1754]
+    if ((r.level || 0) < cfg.minLevel) // LOCAL text
       return refuse(ws, ACT.Upgrade, "Cần đạt cấp " + cfg.minLevel + " mới tu luyện được Đan Điền.");
     const row = cfg.levels[d.level];
     const error = consume(r, [[row.itemId, row.itemCount]]);
@@ -247,17 +252,17 @@ module.exports = function createDantian({
   function learn(ws, d, skillId) {
     const r = ws.role,
       i = learnable.findIndex((s) => s.id === skillId);
-    if (i < 0) return refuse(ws, ACT.Learn, "Võ học Đan Điền không hợp lệ.");
+    if (i < 0) return refuse(ws, ACT.Learn, null);
     const skill = learnable[i];
-    if (learned(d, i)) return refuse(ws, ACT.Learn, "Đã học võ học này rồi.");
+    if (learned(d, i)) return refuse(ws, ACT.Learn, "Đã học võ học này rồi."); // LOCAL text
     if (d.level < skill.level)
       return refuse(
         ws,
         ACT.Learn,
-        "Cần Đan Điền cấp " + skill.level + " mới học được " + skill.name + ".",
+        "Cấp Đan Điền quá thấp không thể học võ công này, hãy tăng cấp trước", // [1479]
       );
     const needLevel = definitions.find((s) => s.id === skillId)?.needLevel || 0;
-    if ((r.level || 0) < needLevel)
+    if ((r.level || 0) < needLevel) // LOCAL text
       return refuse(ws, ACT.Learn, "Cần đạt cấp " + needLevel + " mới học được võ học này.");
     const error = consume(r, [[cfg.itemPill, 1]]);
     if (error) return refuse(ws, ACT.Learn, error);
@@ -289,15 +294,13 @@ module.exports = function createDantian({
       return true;
     }
     if (now() < d.nextActionAt)
-      return refuse(ws, act, "Đợi thao tác Đan Điền trước hoàn tất.");
+      return refuse(ws, act, null);
     if (!d.unlocked) return refuse(ws, act, LOCKED_TEXT);
     if (act === ACT.Upgrade) return upgrade(ws, d);
     if (act === ACT.Learn) return learn(ws, d, value);
     // `Book` is declared in the client's action enum but never sent by this build; learning always
     // costs one Đan Điền Võ Học Đơn and no bí kíp.
-    if (act === ACT.Book)
-      return refuse(ws, act, "Học bằng bí kíp chưa mở, hãy dùng Đan Điền Võ Học Đơn.");
-    return refuse(ws, act, "Thao tác Đan Điền không hợp lệ.");
+    return refuse(ws, act, null);
   }
 
   return {

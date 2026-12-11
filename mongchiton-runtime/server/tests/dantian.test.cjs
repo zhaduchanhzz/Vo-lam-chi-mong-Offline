@@ -360,12 +360,12 @@ test("upgrade is refused without materials, past the top, and below the level ga
   const broke = harness();
   broke.m.handle(broke.ws, C_ACT, act(ACT.Upgrade));
   assert.equal(broke.result().status, STATUS.Refused);
-  assert.match(broke.text(), /Không đủ Bích Linh Đơn/);
+  assert.equal(broke.text(), "Số lượng [Bích Linh Đơn] của bạn không đủ", "notice-table [68]");
   assert.equal(broke.d.level, 0);
 
   const maxed = harness({ level: cfg.top, slots: [{ slot: 100, id: MAT, count: 9999 }] });
   maxed.m.handle(maxed.ws, C_ACT, act(ACT.Upgrade));
-  assert.match(maxed.text(), /cấp cao nhất/);
+  assert.equal(maxed.text(), "Cấp Đan Điền đã đạt cấp cao nhất, không cần nâng cấp tiếp", "notice-table [1754]");
   assert.equal(maxed.count(MAT), 9999);
 
   const young = harness({ charLevel: 10, slots: [{ slot: 100, id: MAT, count: 9999 }] });
@@ -380,7 +380,8 @@ test("a second action inside the 500 ms window is refused", () => {
   h.m.handle(h.ws, C_ACT, act(ACT.Upgrade));
   assert.equal(h.d.level, 1);
   h.m.handle(h.ws, C_ACT, act(ACT.Upgrade));
-  assert.match(h.text(), /Đợi thao tác/);
+  assert.equal(h.text(), "", "the throttle has no original text: result packet only");
+  assert.equal(h.result().status, STATUS.Refused);
   assert.equal(h.d.level, 1);
   clock[0] += 500;
   h.m.handle(h.ws, C_ACT, act(ACT.Upgrade));
@@ -400,7 +401,7 @@ test("learning one võ học costs a pill, sets its bit and grants the skill", (
 test("learning is refused above the current Đan Điền level, twice over, or unknown", () => {
   const tooHigh = harness({ level: 2, slots: [{ slot: 100, id: PILL, count: 2 }] });
   tooHigh.m.handle(tooHigh.ws, C_ACT, act(ACT.Learn, 58005));
-  assert.match(tooHigh.text(), /Đan Điền cấp 5/);
+  assert.equal(tooHigh.text(), "Cấp Đan Điền quá thấp không thể học võ công này, hãy tăng cấp trước", "notice-table [1479]");
   assert.equal(tooHigh.count(PILL), 2);
 
   const again = harness({ level: 8, learnedMask: 1, slots: [{ slot: 100, id: PILL, count: 2 }] });
@@ -410,7 +411,8 @@ test("learning is refused above the current Đan Điền level, twice over, or u
 
   const bogus = harness({ level: 8, slots: [{ slot: 100, id: PILL, count: 2 }] });
   bogus.m.handle(bogus.ws, C_ACT, act(ACT.Learn, 52001));
-  assert.match(bogus.text(), /không hợp lệ/);
+  assert.equal(bogus.text(), "", "an unknown skill id is refused without an invented text");
+  assert.equal(bogus.result().status, STATUS.Refused);
 
   const noPill = harness({ level: 8 });
   noPill.m.handle(noPill.ws, C_ACT, act(ACT.Learn, 58001));

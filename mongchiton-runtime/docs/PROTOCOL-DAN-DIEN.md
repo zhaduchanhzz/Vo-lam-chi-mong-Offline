@@ -165,8 +165,14 @@ Deliberate omissions, so nothing is faked:
 
 - `spouseParty` / `wife` are sent as 0: the spouse's qi swirl needs the marriage module, which is
   not wired in. `party` is the character's own `r.party` once `level > 0`.
-- The `Book` action (learn from a bí kíp) is refused with a Vietnamese notice. The client never
-  sends it, and there is no bí kíp table.
+- The `Book` action (learn from a bí kíp) is refused with the result packet only (no text: the client
+  never sends it, and there is no bí kíp table).
+- Refusal texts: `LOCKED_TEXT` is the client's own; the others come from the Võ Lâm Chi Mệnh notice
+  table (`resolved-data/volamcm-licensed/raw/bdb3a6e6/assets/notice-table.json`): [1754] top level,
+  [1479] Đan Điền level too low for the võ học, [68] "Số lượng [$0] của bạn không đủ" for a missing
+  material. The character-level refusals and "already learned" have no original text and are marked
+  LOCAL in `dantian.cjs`; the throttle, an unknown skill id and an unknown op get the result packet
+  only.
 - `school`/`gangster`/`others` are returned by `tiers(r)`, not folded into `add(r)`: they are
   skill *levels*, and the skill runtime owns those.
 
