@@ -11,3 +11,6 @@
 *.jpg  binary
 *.webp binary
 *.avif binary
+# Generated readable client (mongchiton-runtime/server/scripts/deobfuscate-client.cjs): LF on every OS,
+# so manifest.json hashes match after a Windows checkout; collapsed in GitHub diffs.
+mongchiton-runtime/client-readable/** text eol=lf linguist-generated=true
