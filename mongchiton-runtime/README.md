@@ -269,6 +269,10 @@ Tắt game server và sao lưu file state trước khi nạp.
 - **Tests**: `protocol.test.cjs` polls for each reply instead of sleeping a fixed 40 ms. The capture helper test now checks pacing: at least 500 ms between ticks, batches of at most 64, one DefAsk per tick and none while one is unanswered.
 - **Capture scratch files** (`capture-paste.js`, `item-def-capture-*.json`) are gitignored. The README script table lists `import-item-defs.cjs`.
 
+**2026-12-11: kill blows and walls**
+- **Killing hit carries DEAD** (`combat/attack-packet.cjs`): an S109 that leaves the target at 0 HP sets flag 4, so the client's `landHit` plays the death on that hit (no hurt pose on a corpse). DOT ticks never set it (the client's `landDot` has no death path). The shown damage is now the HP actually removed, never more than the target had (monster hits, PvP, monster and arena hits on players).
+- **No walking into walls** (`movement/walk-guard.cjs createTerrainGuard`, on by default): every step must pass the client's own `canStep`. A scripted route into a wall is cut at the last good tile (S107 to it, observers see the cut route); a solid start/Stop tile other than the current one is refused. The client's own routes never trip it, so normal walking still gets no S107. `WALK_TERRAIN=0` = bounds only.
+
 **2026-12-11: Giáng Long Thập Bát Chưởng texts and MP cost**
 - **Original texts only** (`gameplay/gl18.cjs`): every server notice of the tab is now the original wording. The level gate is the client's own `Bi[]` text with no trailing period. `a.skip`/`a.already` come from chunk-TT4VHDC7. The rest (max thức, not enough copper, not enough Bí Kíp, the two tổ hợp refusals) come from the Võ Lâm Chi Mệnh notice table, because the Mộng Chí Tôn client defines no text for them. A success now sends notice-table 1920 `Lĩnh ngộ [<thức>] Thành công!`. A closed mix slot, which the page never sends, gets no invented text, only S772. Sources are listed per string in `docs/PROTOCOL-DOC-CO.md`.
 - **Item shortage** (`kungfu-common.cjs take()`, shared with Dịch Cân Kinh, whose text was invented too) is notice-table 68 `Số lượng [<item>] của bạn không đủ`.

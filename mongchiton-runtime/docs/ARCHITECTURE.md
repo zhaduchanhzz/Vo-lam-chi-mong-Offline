@@ -233,7 +233,7 @@ Bên trong `gameplay.handle`, thứ tự là: guild, social, meditation (mọi g
 | `meridian.cjs` (kinh mạch) | 740 |
 | `tasks.cjs` | 300, 302–307 → S320–S326 |
 | `pvp.cjs` (PK) | 800, 802–804 → S805, S810–S812, S816–S818 |
-| `movement/walk-guard.cjs` | 3, 10061 terrain check → S107 (off by default; `WALK_GUARD=1` / `MOVE_SPEED_GUARD=1`) |
+| `movement/walk-guard.cjs` | 3, 10061: `createTerrainGuard` (default: wall steps cut, S107 only then; `WALK_TERRAIN=0` off) and the full guard (trail + terrain → S107; `WALK_GUARD=1` / `MOVE_SPEED_GUARD=1`) |
 | `drops.cjs` (đồ rơi) | 270 → S244, S250–S253 |
 | `trade.cjs` | 870 (op 1–10) → S871–S877 |
 | `mail.cjs` | 2400–2409 → S2420–S2424 |
@@ -372,7 +372,7 @@ Các luật tính thưởng là **công thức local**, chưa phải bảng gố
 - Bit 1 của mỗi byte là ô đặc; bit 8 là ô cấm ngồi thiền.
 - Kích thước VMAP phải trùng với scene, nếu không server dừng khởi động.
 - `canStep` chỉ cho đi 1 ô mỗi bước và không cho đi chéo cắt góc ô đặc.
-- Player walking (C3/C10061) is checked against the scene bounds only (since 2026-12-11, by request): the route end must lie inside the scene and a route that starts outside it is dropped silently; walking is never answered with S107. The step-by-step `canStep` check of `movement/walk-guard.cjs` (route must start on the server tile or an accepted route tile, S107 otherwise) and the walk-rate guard (`docs/PROTOCOL-MOVE-SPEED.md`) are kept but off; `WALK_GUARD=1` / `MOVE_SPEED_GUARD=1` turn them on. Collision still applies to monsters, knockback, jumps and spawn/landing points.
+- Player walking (C3/C10061) is checked against the scene bounds and the walls (since 2026-12-11): the route end must lie inside the scene and a route that starts outside it is dropped silently. Each step must pass the client's own `canStep` (`createTerrainGuard` in `movement/walk-guard.cjs`): a route that walks into a wall is cut at the last good tile, observers get the cut route and the walker one S107 to that tile; a solid start or Stop tile other than the server's own tile is refused. The client's own routes only take `canStep` steps, so normal walking is never answered with S107. `WALK_TERRAIN=0` restores bounds-only. The step-by-step `canStep` check of `movement/walk-guard.cjs` (route must start on the server tile or an accepted route tile, S107 otherwise) and the walk-rate guard (`docs/PROTOCOL-MOVE-SPEED.md`) are kept but off; `WALK_GUARD=1` / `MOVE_SPEED_GUARD=1` turn them on. Collision still applies to monsters, knockback, jumps and spawn/landing points.
 
 ---
 

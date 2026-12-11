@@ -67,22 +67,24 @@ test("PvP over the wire: mode packet, hits in a PvP scene, refusal in a safe sce
     assert.ok(of(c.messages, 112).some(p => p.subarray(6).toString().includes("Bản đồ này cấm PK")));
     assert.equal(of(d.messages, 109).length, 0);
 
-    // Walking is bounds-only (the speed/terrain guards are off by default): even a route the client's
-    // own pathing would not make (north into the wall) is relayed and never answered with S107.
+    // Walls are checked (terrain guard, on by default): a route the client's own pathing would not make
+    // (north into the wall) is cut to nothing: one S107 to the walker, the observer sees it stand there.
     b.messages.length = 0;
     a.ws.send(frame(10061, Buffer.from([0, 122, 0, 11, 1, 0x10, 0])));
-    await until(() => of(b.messages, 105).length === 1);
+    await until(() => of(b.messages, 106).length === 1 && of(a.messages, 107).length === 1);
+    assert.deepEqual([of(a.messages, 107)[0].readInt16BE(10), of(a.messages, 107)[0].readInt16BE(12)], [122, 11]);
+    a.messages.length = 0;
     // Rapid re-clicks along open tiles, each from a tile of the previous route (the client's pattern):
     // every one reaches the observer and none is repositioned.
     for (let i = 0; i < 8; i++) {
       a.ws.send(frame(10061, Buffer.from([0, 122 + (i % 2), 0, 11, 2, 0x33, 0])));
       await delay(20);
     }
-    await until(() => of(b.messages, 105).length === 9);
+    await until(() => of(b.messages, 105).length === 8);
     // A route starting outside the scene is dropped silently.
     a.ws.send(frame(10061, Buffer.from([0x7f, 0, 0, 11, 1, 0x30, 0])));
     await delay(80);
-    assert.equal(of(b.messages, 105).length, 9);
+    assert.equal(of(b.messages, 105).length, 8);
     assert.equal(of(a.messages, 107).length, 0, "no S107 for walking");
     assert.equal(a.ws.readyState, WebSocket.OPEN);
   } finally {

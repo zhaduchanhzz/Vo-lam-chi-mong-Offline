@@ -170,7 +170,7 @@ module.exports = function pvp({ send, clients, world, scenes, roles, save, notic
     const viewers = new Set(world.observers(peer.entity));
     viewers.add(ws); viewers.add(peer);
     for (const p of viewers) {
-      send(p, 109, w => writeAttack(w, { attacker: ws.role.id, target: v.id, skill, dmg: damage, hp: left }));
+      send(p, 109, w => writeAttack(w, { attacker: ws.role.id, target: v.id, skill, dmg: before - left, hp: left }));
       send(p, 110, w => w.u32(v.id).i32(left).i32(maxHp(v)));
       if (left === 0) send(p, 111, w => w.u32(v.id).u32(ws.role.id));
     }

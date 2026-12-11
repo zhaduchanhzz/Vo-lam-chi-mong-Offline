@@ -407,17 +407,20 @@ const world = new World({
   leave: (peer, entity) => send(peer, 104, w => w.u16(1).u32(entity.id)),
 });
 const collision = new (require("./map/collision.cjs").CollisionMaps)(scenes,path.join(ROOT,"resolved-data/map"),sceneMapLayerDirs);
-// Player walking (C3 Stop, C10061 Walk) is checked against the scene bounds only, as the earlier
-// working server did: the client's own pathing decides the steps and normal walking is never answered
-// with an S107 reposition (that rubber-banded players). Both stricter checks are kept but OFF by default:
-//   WALK_GUARD=1        step-by-step terrain check (walk-guard.cjs), S107 on a wall step;
+// Player walking (C3 Stop, C10061 Walk): the client's own pathing decides the steps and normal walking
+// is never answered with an S107 reposition (the old trail/rate guard rubber-banded players). By default
+// only walls are checked (createTerrainGuard: each step must pass the client's canStep; a route into a
+// wall is cut at the last good tile), so no character can stand inside a wall. WALK_TERRAIN=0 = bounds only.
+// The stricter checks are kept but OFF by default:
+//   WALK_GUARD=1        terrain plus route-start trail check (walk-guard.cjs), S107 on any bad step;
 //   MOVE_SPEED_GUARD=1  that plus the walk-rate bucket (move-speed-guard.cjs, docs/PROTOCOL-MOVE-SPEED.md).
 const speedGuard = process.env.MOVE_SPEED_GUARD === "1"
   ? require("./movement/move-speed-guard.cjs").createSpeedGuard({ speed: ws => gameplay.movementSpeed(ws) })
   : undefined;
 const walkGuard = speedGuard || process.env.WALK_GUARD === "1"
   ? require("./movement/walk-guard.cjs").createWalkGuard({ collision, send, speedGuard })
-  : null;
+  : process.env.WALK_TERRAIN === "0" ? null
+  : require("./movement/walk-guard.cjs").createTerrainGuard({ collision, send });
 // Dead-actor packet policy: while a player is dead, gameplay mutations are rejected. docs/PROTOCOL-DEAD-ACTOR.md.
 const deadPolicy = require("./gameplay/dead-policy.cjs")({ send });
 const gameplay = require("./gameplay/gameplay.cjs")({ send, clients, save, world, collision, scenes, roles:()=>db.roles, trainingDummy: process.env.TRAINING_DUMMY === "1", transfer: transferScene, landing: landingPoint, createRole });
@@ -749,16 +752,22 @@ wss.on("connection", (ws) => {
             x += dx[d];
             y += dy[d];
           }
-          if (walkGuard && !walkGuard.walk(ws, b)) continue;
+          let body = b;
+          if (walkGuard) {
+            const ok = walkGuard.walk(ws, b);
+            if (!ok) continue;
+            if (ok.cut) { x = ok.x; y = ok.y; n = ok.n; body = ok.body; }
+          }
           if (x >= 0 && y >= 0 && x < s.w && y < s.h) {
             r.x = x;
             r.y = y;
             world.move(ws.entity, x, y);
             for (const peer of world.observers(ws.entity))
-              if (peer !== ws)
+              if (peer !== ws && n === 0) send(peer, 106, (w) => w.u32(r.id).i16(x).i16(y).u8(8)); // route cut to nothing
+              else if (peer !== ws)
                 send(peer, 105, (w) => {
                   w.u32(r.id).u16(gameplay.movementSpeed(ws));
-                  w.parts.push(b.subarray(0, 5 + Math.ceil(n / 2)));
+                  w.parts.push(body.subarray(0, 5 + Math.ceil(n / 2)));
                 });
             save();
           }
