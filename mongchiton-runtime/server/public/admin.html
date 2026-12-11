@@ -352,7 +352,7 @@ function itemsTab(r) {
   fill();
   return h('div', {},
     h('div', { class: 'card' }, h('h2', { text: 'Mặc nguyên bộ' }),
-      h('p', { class: 'muted', text: 'Mỗi bộ lấy ra từ chính danh mục vật phẩm, một món cho mỗi ô, trùng ô thì chọn món mạnh hơn — nên trang bị mới thêm vào danh mục sẽ tự vào bộ của nó. Món đang mặc ở cùng ô chuyển vào túi, nên túi cần đủ ô trống.' }),
+      h('p', { class: 'muted', text: 'Mỗi bộ lấy ra từ chính danh mục vật phẩm, một món cho mỗi ô, trùng ô thì chọn món mạnh hơn — nên trang bị mới thêm vào danh mục sẽ tự vào bộ của nó. Bộ "Trang bị cấp N (theo phái)" là 12 món cơ bản (ô 1–12) cấp đó, vũ khí và y phục chọn theo môn phái của nhân vật (số ô hiển thị theo Thiếu Lâm). Món đang mặc ở cùng ô chuyển vào túi, nên túi cần đủ ô trống.' }),
       h('div', { class: 'row' }, catalog.gearSets.map(s =>
         h('button', {
           type: 'button', class: s.key === 'vip' ? 'primary' : '', disabled: !s.slots,

@@ -90,6 +90,11 @@ test("original client HTTP and binary login, movement persistence, invalid sessi
     ws.send(frame(10061, walk));
     await new Promise((r) => setTimeout(r, 40));
     let state = JSON.parse(fs.readFileSync(path.join(dir, "state.json")));
+    // Under a loaded full-suite run the checkpoint can land a little later than 40 ms.
+    for (let i = 0; i < 50 && state.roles[0].x !== 87; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      state = JSON.parse(fs.readFileSync(path.join(dir, "state.json")));
+    }
     assert.equal(state.roles[0].x, 87);
     assert.equal(state.roles[0].y, 92);
     // Character sheet and skills must exist before the user presses C/V.

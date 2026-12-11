@@ -635,6 +635,7 @@ wss.on("connection", (ws) => {
           // Newer-build 29ee050459b0 ADD-SAFE panels; each pushes only if the role uses it (dormant for the mirror).
           for (const m of [gameplay.doiPhai, gameplay.honHoan, gameplay.lucLong, gameplay.thienPhu, gameplay.yuanpan, gameplay.vanBao]) m.login(ws);
           gameplay.inventory.qualities(ws);              // S1442: item quality colours (docs/ITEM-ASSETS.md)
+          gameplay.equipSets.sync(ws);                   // S1214: combination-set counts, only when any is non-zero
           gameplay.welfare.login(ws);                    // Phúc lợi: count the login day, push the Hint dots
           // Once per socket, not per scene: enter() clears ws.ready on every transfer, so C2 comes again.
           if (!ws.loginDone) {

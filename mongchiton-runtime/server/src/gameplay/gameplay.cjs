@@ -161,13 +161,16 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
     sheet,
     // Items that open a panel or grant a weapon, tried before the generic buff rules.
     useMount:(ws,item)=>mounts.use(ws,item)||tuteng.use(ws,item)||weapon.use(ws,item)||dck.use(ws,item)||luckycard.use(ws,item),
+    // A bow / Động Tiêu (kind 2, position 19) activated from the bag arrives as C261 equip.
+    useWeapon:(ws,item)=>weapon.use(ws,item),
     useBuff: (ws,item,def,desc,count,notice) => require('../movement/jump-appearance.cjs').use(ws,item,count,{notify:notice,save,changed:syncJumpAppearance}) || itemBuffs.use(ws,item,def,desc,count,notice),
     transfer,
     resources,
     // Gear with a known model changes the S116 look (appearance.cjs gearLooks).
     look: ws => { const look = w => { w.u32(ws.role.id); require('./appearance.cjs').write(w, ws.role); }; if (ws.entity) for (const peer of world.observers(ws.entity)) send(peer, 116, look); else send(ws, 116, look); },
-    // Publisher-authoritative per-scene shop lists when the optional layer is present (docs/PUBLISHER-DATA.md).
-    publisherShops: require("../data/publisher.cjs").shops,
+    // Publisher-authoritative per-scene shop lists when the optional layer is present, plus the LOCAL
+    // level 80-120 rows (server/data/local-shop-items.json; docs/PUBLISHER-DATA.md).
+    publisherShops: require("../data/shops.cjs").shops,
   });
   const meridian = require("./meridian.cjs")({
     send,
@@ -281,6 +284,8 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
   // Rèn trang bị: cường hóa / khảm ngọc / tẩy luyện / thiên sinh / thăng cấp on an equipped item.
   // Mutates the instance record (stars/gems/opts/innate/ascend); bonuses() reaches combat via stats().
   const equipUpgrade = require("./equip-upgrade.cjs")({send,save,inventory,self,sheet,resources});
+  // Trang bị tổ hợp: S1214 counts for the character panel's combination list; stats() applies the effects.
+  const equipSets = require("./equip-sets.cjs")({send});
   // Newer-build 29ee050459b0 ADD-SAFE modules (fresh packet ranges). Each is dormant for the mirrored
   // build 7c1bebf98598, which ships none of these panels. See docs/BUILD-29ee050459b0.md + PROTOCOL-*.md.
   const doiPhai = require("./doi-phai.cjs")({send,save,onChange:ws=>{self(ws);sheet(ws);}});
@@ -355,8 +360,11 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
     const equipUp = equipUpgrade.bonuses(r);
     gear.atk += equipUp.atk; gear.def += equipUp.def; gear.hp += equipUp.hp;
     passive.crit += equipUp.crit; passive.dodge += equipUp.dodge; passive.mp += equipUp.mp; passive.pp += equipUp.pp;
+    // Base crit/dodge/mp/sp of the worn pieces (real once captured stats reach the catalog).
+    passive.crit += gear.crit || 0; passive.dodge += gear.dodge || 0; passive.mp += gear.mp || 0; passive.pp += gear.sp || 0;
     const active = (id) => (r.combat.buffs[id]?.until || 0) > Date.now();
-    return itemBuffRules.modify(r, {
+    // Trang bị tổ hợp (S1214, equip-sets.cjs): the five set effects raise the final stats by a percentage.
+    return itemBuffRules.modify(r, equipSets.apply(r, {
       hp: Math.floor(
         (1000 + (r.level - 1) * 40 + gear.hp + r.points[3] * 8 + passive.hp + meridianAdd[4] + systems[4]) *
           (active(58002) ? 1.25 : 1),
@@ -375,7 +383,7 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
       ),
       crit: Math.floor((r.points[2] + passive.crit + meridianAdd[2] + systems[2])*(status(r,53025)?.8:1)),
       dodge: Math.floor((r.points[2] * 2 + passive.dodge + meridianAdd[3] + systems[3])*(status(r,53023)?.8:1)*(active(58002)?.75:1)),
-    });
+    }));
   }
   // Lực chiến (combat power): a single rankable number from the same stats() the server computes,
   // weighted by a LOCAL formula (combat-power.cjs). Used by the ranking "Lực chiến" board so the client
@@ -486,6 +494,8 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
       w.f64(r.copper);
     });
     info(ws);
+    // Every worn-gear change (equip, unequip, upgrade) ends in sheet(); S1214 goes out only on a change.
+    equipSets.sync(ws);
   }
   function info(ws) {
     let r = ws.role,
@@ -906,6 +916,7 @@ module.exports = function gameplay({ send, clients, save, world, collision, role
     drops,
     unlocks,
     equipUpgrade,
+    equipSets,
     biguan, voice,
     welfare,
     achievements,

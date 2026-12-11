@@ -235,6 +235,15 @@ Tắt game server và sao lưu file state trước khi nạp.
 
 ## Changelog
 
+**2026-12-11: equipment — real base stats, level 80-120 gear, set effects, capture tooling**
+- **Publisher merge no longer zeroes real data**: a 0 / empty stat, icon, model, desc or `optMax` in `goods.json` never overwrites a value the project holds. This restores 51 definitions (bows, Động Tiêu, wedding jades, Danh vọng) and the 15 bow/flute icons.
+- **Item stats capture** (decision D3, `docs/ITEM-STATS-CAPTURE.md`, with a Vietnamese how-to): `server/scripts/capture-item-defs.browser.js` is pasted by the operator into their own logged-in tab of the original game. It sends only the client's read-only C1663 DefAsk, at most 2 requests a second through the game's own socket, and downloads the S240/S1442 answers. `server/scripts/import-item-defs.cjs` (`bundle`/`import`/`report`) validates the frames strictly and writes `resolved-data/captured/item-defs.json`. Catalog precedence is now captured > publisher > project. Nothing in the repository contacts the original server.
+- **Cường hóa uses base stats**: each positive base stat gains `trunc(base × stars × 0.291)`, the client tooltip's formula. Gear with no base stats yet keeps the LOCAL curves by slot. Worn base crit/dodge/mp/sp now count in `stats()`.
+- **C261 equip follows the client's `Ut()`**: positions 1-19 only, the level check (notice-table 508 text), and sect/gender (refused silently). Bows and Động Tiêu keep the original kind 2 / position 19, and a C261 on one goes to `weapon.use()`; they are never worn.
+- **Level 80/100/120 gear obtainable (LOCAL)**: `server/data/local-shop-items.json` adds the 84 base pieces to the Tương Dương shops at their publisher prices.
+- **Trang bị tổ hợp (S1214)**: the five combination effects (same level, purple, full stars, full inlay, full innate) are counted over worn positions 1-12 and applied at 12 with the client's own parameters. The counting rules are inferred and documented in `docs/PROTOCOL-REN-TRANG-BI.md`.
+- **Admin gear sets**: tier sets cấp 1-120, picked per character sect with the client rule. Danh vọng is now exactly the prestige shop's character pieces. The jade set picks the strongest jades. Worn pieces get their preset forge state.
+
 **2026-12-11: Ám khí rebuilt; ám khí, bow and Đan điền come from their quests again**
 - **Quest gates as in the original** (decision D1): ám khí comes from quest 508 "Sát thủ bóng tối" (level 14) and the first bow from quest 509 "Thần Tiễn Xạ Nhật" (level 60), both at Trưởng Lão in Tương Dương. Đan điền training opens after quest 510 "Đào Thực Tinh Túy" (level 65; the quest id is inferred from the client texts). `tasks.cjs` calls `onComplete` on hand-in; a quest already completed is rewarded once at login. The level grants are gone. Characters who already own an ám khí or bow, or already trained Đan điền, keep it.
 - **Client text patches removed**: `client-patches.cjs` keeps its machinery with an empty list, so the client shows its own quest texts again and served files are byte-identical with `CLIENT_PATCHES` on or off.

@@ -133,14 +133,32 @@ test("a successful strengthen raises stars and the stat bonus; cost scales each 
   assert.equal(readResult(h.last(722).b).ok, 1);
   assert.equal(h.role.copper, before - cfg.strengthen.copper[0]);
   assert.equal(h.count(STONE), stones0 - cfg.strengthen.materialCount[0]);
+  // The weapon has a real base attack (20), so the gain is the client tooltip's trunc(base x stars x 0.291).
   const b1 = createEquip.bonuses(h.role).atk;
-  assert.equal(b1, cfg.strengthen.atkInc[0], "atk bonus = level-1 increment");
-  // climb to +5 and confirm the stat bonus is the rising cumulative sum
+  assert.equal(b1, Math.trunc(20 * 1 * 0.291), "atk bonus = the tooltip's +1 gain");
+  // climb to +5 and confirm the stat bonus follows the same formula
   for (let i = 0; i < 4; i++) h.m.handle(h.ws, 701, startBody(1, STONE, 0));
   assert.equal(createEquip.starLevel(h.item(1)), 5);
-  const sum5 = cfg.strengthen.atkInc.slice(0, 5).reduce((a, n) => a + n, 0);
-  assert.equal(createEquip.bonuses(h.role).atk, sum5);
-  assert.ok(cfg.strengthen.atkInc[4] > cfg.strengthen.atkInc[0], "gain per level rises");
+  assert.equal(createEquip.bonuses(h.role).atk, Math.trunc(20 * 5 * 0.291));
+});
+
+test("Cường hóa scales the definition's base stats like the client tooltip; zero-base gear keeps the LOCAL curves", () => {
+  // Base stats > 0: every positive base stat gains trunc(base x level x 0.291), nothing else.
+  const g = createEquip.starBonus({ attack: 35, defence: 0, hp: 100, crit: 8 }, 7);
+  assert.deepEqual(g, { atk: Math.trunc(35 * 7 * 0.291), def: 0, hp: Math.trunc(100 * 7 * 0.291), crit: Math.trunc(8 * 7 * 0.291), dodge: 0, mp: 0, pp: 0 });
+  // All-zero base (no capture yet): the LOCAL tracks by slot, so the forge still does something.
+  const sum = (arr, n) => arr.slice(0, n).reduce((a, v) => a + v, 0);
+  const weapon = createEquip.starBonus({ position: 1 }, 3), armour = createEquip.starBonus({ position: 4 }, 3), ring = createEquip.starBonus({ position: 9 }, 3);
+  assert.equal(weapon.atk, sum(cfg.strengthen.atkInc, 3)); assert.equal(weapon.def, 0);
+  assert.equal(armour.def, sum(cfg.strengthen.defInc, 3)); assert.equal(armour.atk, 0);
+  assert.equal(ring.atk + ring.def, 0); assert.equal(ring.hp, sum(cfg.strengthen.hpInc, 3));
+  assert.deepEqual(createEquip.starBonus({ attack: 50 }, 0), { atk: 0, def: 0, hp: 0, crit: 0, dodge: 0, mp: 0, pp: 0 });
+});
+
+test("bows and Động Tiêu are weapon-panel items, never forged as worn gear", () => {
+  assert.equal(createEquip.wearable({ id: 114101 }), false);
+  assert.equal(createEquip.wearable({ id: 118701 }), false);
+  assert.equal(createEquip.wearable({ id: WEAPON }), true);
 });
 
 test("a failed strengthen: keeps the level below safeLevel, drops one at/above it, and a Hồn Phù holds it", () => {
@@ -295,7 +313,7 @@ test("an enhanced weapon raises atk in the character sheet (S113/S380)", () => {
     // +5 on the weapon
     assert.equal(g.equipUpgrade.setStars(ws.role.inventory.slots[0], 5), null);
     g.self(ws); g.sheet(ws);
-    const gain = cfg.strengthen.atkInc.slice(0, 5).reduce((a, n) => a + n, 0);
+    const gain = Math.trunc(20 * 5 * 0.291); // 900101 base attack 20, client tooltip formula
     assert.equal(atk113() - base113, gain, "S113 atk reflects the enhancement");
     assert.equal(atk380() - base380, gain, "S380 sheet atk reflects the enhancement");
   } finally { g.effects.close(); g.jump.close(); }
@@ -339,7 +357,7 @@ test("over the wire: an admin-equipped weapon is strengthened and the sheet upda
     await until(() => messages.some((b) => b.readInt32BE(2) === 722) && messages.some((b) => b.readInt32BE(2) === 380));
     const res = messages.find((b) => b.readInt32BE(2) === 722).subarray(6);
     assert.equal(res[1], 1, "strengthen succeeded over the wire");
-    assert.equal(sheetAtk() - before, cfg.strengthen.atkInc[0], "sheet atk rose by the +1 increment");
+    assert.equal(sheetAtk() - before, Math.trunc(20 * 1 * 0.291), "sheet atk rose by the +1 gain of base attack 20");
   } finally {
     for (const ws of sockets) ws.terminate();
     if (child && child.exitCode === null) { const exit = once(child, "exit"); child.kill(); await exit; }

@@ -24,15 +24,24 @@ re-entrant `load(dir)` used by the tests to exercise the absent/malformed paths.
 
 ## Catalog precedence
 
-The catalog is rebuilt in `server/src/gameplay/inventory.cjs`. Merge order, highest wins:
+The catalog is rebuilt in `server/src/gameplay/inventory.cjs` (`layerCatalog`). Merge order, highest wins:
 
+0. **captured definitions** (`resolved-data/captured/item-defs.json`, the operator's read-only S240
+   capture of the original server; see `docs/ITEM-STATS-CAPTURE.md`). Empty until a capture is imported.
 1. **`task-items.json`** (richest — carries preset forge state)
 2. **`goods.json`**
 3. **the project's existing defs** (`original-mall.json`, `original-items.json`, the module catalogs,
    `item-assets.json` visuals)
 
 A publisher definition overrides the project's fields for that id (`{...existing, ...publisher}`), and
-the 4299 ids the project never had are added. `item-assets.json` then fills the visual fields the
+the 4299 ids the project never had are added. **Zeros are not values:** `goods.json` has 0 in every stat
+column and no `optMax` for all of its rows, and 0/`''` in some icons, models and descriptions. A 0, `''`
+or missing value in `attack`, `defence`, `crit`, `dodge`, `hp`, `mp`, `sp`, `attackSpeed`, `moveSpeed`,
+`icon`, `iconBig`, `model`, `desc` or `optMax` therefore never overwrites a real value the project
+holds. (Before this rule the merge zeroed 51 definitions — bows 114101-114801, Động Tiêu
+118101-118701, wedding jades 60100-60802 and the 12 Danh vọng pieces — and the icons of the 15
+bows/flutes.) The publisher's other fields, such as `kind`/`position` (bows and flutes are kind 2,
+position 19 there), still win. `item-assets.json` then fills the visual fields the
 publisher does not carry (`quality`, `look`, `ground`) as the lowest layer. Currency pseudo-items
 (`id ≤ 0`: Đồng/Vàng/Vàng khóa) are not real items and are left out.
 
@@ -89,7 +98,14 @@ are split among a scene's merchant NPCs by **position/kind** instead:
 
 A scene missing a category's dedicated merchant (e.g. 20002 has weapons but no Thợ Rèn) assigns those
 items to a present merchant (orphan-category fallback), so the **union across a scene's merchants equals
-the full publisher list**. Buying charges the definition's own `buyPrice`; currency logic is unchanged.
+the full publisher list**.
+
+**LOCAL extension: level 80/100/120 base gear.** The publisher lists sell the base gear (positions 1-12)
+of levels 1-60 only, so the 84 pieces of levels 80, 100 and 120 could not be obtained at all.
+`server/data/local-shop-items.json` (LOCAL, not original data) appends them to Tương Dương (20002), the
+scene that already sells the level-60 tier, at each definition's own publisher `buyPrice` (15000 / 30000
+/ 60000). `server/src/data/shops.cjs` merges these rows after the publisher's own and only when the
+publisher layer is present; `resolved-data/publisher/shop-items.json` itself is unchanged. Buying charges the definition's own `buyPrice`; currency logic is unchanged.
 Buy/sell price validation and the legacy pet shop (scenes without a publisher list) are untouched.
 
 ## Quest drops

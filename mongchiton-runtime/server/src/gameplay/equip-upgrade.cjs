@@ -56,19 +56,36 @@ const starLevel = (it) => (Array.isArray(it?.stars) ? it.stars.length : 0);
 const setStarLevel = (it, level) => { if (level > 0) it.stars = Array(level).fill(1); else delete it.stars; };
 const gradeOf = (d) => d?.limitGrade || d?.grade || 1;
 
+// Bows and Động Tiêu carry position 19 in the original S240 but are the weapon panel's items, used up by
+// weapon.use (inventory.cjs routes their C261 there); they are never worn, so never forged here.
+const weaponTable = require("../../../resolved-data/client-data/weapon.json");
+const WEAPON_PANEL_ITEMS = new Set([...weaponTable.bow, ...weaponTable.dongxiao].map((row) => row.itemId));
 function wearable(it) {
   const d = defsById.get(it?.id);
-  return !!d && d.kind === 2 && d.position > 0 && d.position < 21;
+  return !!d && d.kind === 2 && d.position > 0 && d.position < 21 && !WEAPON_PANEL_ITEMS.has(d.id);
 }
 
 // ---- Stat bonuses that reach combat (gameplay.cjs stats() folds these into gear/passive) --------
+// The client's tooltip (chunk-JDZN5XQZ $t) shows the Cường hóa gain of every base stat as
+// trunc(base x stars x 0.291), stars = the lit stars of the instance. When the definition has real base
+// stats (captured / project data, docs/ITEM-STATS-CAPTURE.md) the server grants exactly that, so what the
+// tooltip shows is what combat uses. A definition whose base stats are all 0 (no capture yet) keeps the
+// LOCAL curves of equip-upgrade.json, otherwise strengthening it would do nothing at all.
+const BASE_KEYS = [["attack", "atk"], ["defence", "def"], ["crit", "crit"], ["dodge", "dodge"], ["hp", "hp"], ["mp", "mp"], ["sp", "pp"]];
+const STAR_FACTOR = 0.291;
+const hasBase = (d) => BASE_KEYS.some(([k]) => (d?.[k] || 0) > 0);
 function starBonus(d, level) {
-  const s = cfg.strengthen, out = { atk: 0, def: 0, hp: 0 };
+  const s = cfg.strengthen, out = { atk: 0, def: 0, hp: 0, crit: 0, dodge: 0, mp: 0, pp: 0 };
   if (level <= 0) return out;
+  if (hasBase(d)) {
+    for (const [k, stat] of BASE_KEYS) if ((d[k] || 0) > 0) out[stat] = Math.trunc(d[k] * level * STAR_FACTOR);
+    return out;
+  }
+  // LOCAL fallback by slot, since there is no base stat to scale: weapons (1-2) take the attack track,
+  // clothing (3-6) the defence track, and every piece the HP track.
   out.hp = cum(s.hpInc, level);
-  if ((d.attack || 0) > 0) out.atk = cum(s.atkInc, level);
-  if ((d.defence || 0) > 0) out.def = cum(s.defInc, level);
-  // Accessories with neither attack nor defence still gain the HP track.
+  if (d.position === 1 || d.position === 2) out.atk = cum(s.atkInc, level);
+  else if (d.position >= 3 && d.position <= 6) out.def = cum(s.defInc, level);
   return out;
 }
 function innateBonus(level) {
@@ -87,7 +104,7 @@ function bonuses(role) {
     const d = defsById.get(it.id);
     if (!d || d.kind !== 2) continue;
     const lv = Math.min(starLevel(it), cfg.strengthen.maxLevel);
-    if (lv > 0) { const g = starBonus(d, lv); out.atk += g.atk; out.def += g.def; out.hp += g.hp; }
+    if (lv > 0) { const g = starBonus(d, lv); for (const k of Object.keys(g)) out[k] += g[k]; }
     for (const o of it.opts || []) add(o.type, o.val);
     for (const g of it.gems || []) add(g.type, g.val);
     const inn = Math.min(it.innate || 0, cfg.innate.maxLevel);

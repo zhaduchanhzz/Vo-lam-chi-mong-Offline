@@ -166,6 +166,12 @@ level rises too**.
 | Đá Thăng Cấp (1004) | 1 | 4 | 12 | 27 |
 | +atk this step (weapon) | 4 | 13 | 38 | 80 |
 
+**Stat gain of Cường hóa follows the item's base stats.** When the definition has any base stat > 0,
+each positive stat gains `trunc(base × level × 0.291)`: the client tooltip's own formula (chunk-JDZN5XQZ
+`$t`), so what the tooltip shows is what combat uses. The `atkInc`/`defInc`/`hpInc` rows above apply only
+to a definition whose base stats are all 0 (no capture yet), by slot: weapons (1-2) attack, clothing
+(3-6) defence, every piece HP. Real base stats come from the captured layer, docs/ITEM-STATS-CAPTURE.md.
+
 Failure scheme: below `safeLevel 6` a failure keeps the level; from +6 up a failure drops one level,
 unless a **Hồn Phù (1006)** is held, which is consumed to hold the level. **Đá May Mắn (1011)** raises
 the rate by +500 per crystal (C701 `extra` = how many to spend, capped at 10).
@@ -191,6 +197,39 @@ catalog and are substituted (named in the data file):
 
 Everything else (Đá Thăng Cấp 1004, Đá May Mắn 1011, Hồn Phù 1006, Đá Dưỡng Thiên 1021, gems
 6101-6106) is a real catalog id.
+
+## Trang bị tổ hợp — S1214 Sets (`gameplay/equip-sets.cjs`)
+
+The character panel's star badge (chunk-E7IVD3HZ) lists "[Danh sách trang bị tổ hợp tự động kích hoạt]".
+The client owns the five texts and their parameters; the server sends only the counts in **S1214**
+(chunk-EPVNXJQC `Sets = 0x4be`, reader `O()`: `u8 n, n × u8 count`). An effect shows "[Đã mở rộng]" at
+`g = 12`, otherwise "[Chưa mở rộng  Tiến độ $0/12]" (two spaces, verbatim).
+
+| # | client text (verbatim) | params `[$0,$1,$2]` | counted as (INFERRED) | effect once 12 |
+|---|---|---|---|---|
+| 0 | Hiệu quả trang bị cùng cấp | 12, 5, 5 | largest group of worn pieces sharing one `limitGrade` | Né tránh +5%, thể lực tối đa +5% |
+| 1 | Hiệu quả bộ trang bị Tím | 12, 5, 5 | pieces whose instance colour byte is ≥ 4 (tooltip scale: 4 = #9933fa purple, 5/6 gold) | Bạo kích +5%, Sinh lực +5% |
+| 2 | Hiệu quả trang bị đầy sao | 12, 5, 5 | Cường hóa level = strengthen `maxLevel` (15) | Tấn công +5%, Phòng thủ +5% |
+| 3 | Hiệu quả trang bị khảm đầy　 | 12, 5, 5 | 5 gems named "(loại N)" with N ≥ 5 | nội lực tối đa +5% |
+| 4 | Hiệu quả trang bị đầy thiên sinh | 12, 10, 5 | Thiên sinh level = innate `maxLevel` (the LOCAL top level stands for 100%) | every stat +5%, Sinh lực +10%; attack and move speed excluded |
+
+Only pieces worn in their own slot among **positions 1-12** count (12 = the client's `g`); the original
+computes the counts server-side and they were never captured, so the counting rules in the table are
+inferred. The percentages apply to the final stats in `stats()`, additively when two effects raise the
+same stat. S1214 is pushed at scene-ready and from `sheet()` (every equip, unequip or upgrade ends there),
+only when the counts change; a character whose counts are all 0 never gets one, which keeps the pinned
+login burst unchanged. Note: the server's gem catalog (`equip-upgrade.json gems`) only inlays loại 1
+gems today, so effect 3 cannot be reached through play yet.
+
+## Equip rule (C261)
+
+`inventory.cjs` now mirrors the client's own `Ut()` (chunk-JDZN5XQZ): position 1-19 only (13 特殊, 14 神器,
+15/16 玉佩, 17, 18 and 19 included; 0 and 20 are not equipment, 21-24 go through the mount panel);
+`limitGrade ≤ level`, refused with notice-table 508 "Trang bị này chỉ dùng cho cấp $0 trở lên."
+(volamcm-licensed, the closest original source); a sect-bound piece needs the same sect, or with no sect
+the client's gender fallback (parties 1/2/6/7/8 for `sex !== 1`), refused silently (no original text).
+Pieces already worn stay worn. A bow or Động Tiêu (kind 2, position 19 in the original S240) sent with
+C261 goes to `weapon.use()` instead (docs/ITEM-STATS-CAPTURE.md).
 
 ## Admin
 
