@@ -407,7 +407,8 @@ Quy ước khi sửa dữ liệu: thay đổi role, rồi gọi `save()`. `save(
 - `write()` trong một transaction:
   1. `SELECT ... FOR UPDATE` dòng meta. Nếu revision khác giá trị đã nhớ thì báo lỗi `Stale writer revision`, ngăn hai server cùng ghi.
   2. Upsert theo lô 100 role.
-  3. Tăng revision. Nếu có lỗi, rollback toàn bộ.
+  3. Xóa đúng các id đã ghi nhận qua `deleteRole(id)` (gọi từ `removeRole`). Role chỉ vắng mặt trong snapshot thì không bị xóa; nếu ghi lỗi, id được giữ lại cho lần ghi sau.
+  4. Tăng revision. Nếu có lỗi, rollback toàn bộ.
 - Pool có 4 kết nối, hàng đợi 32.
 
 ### 6.4 Phiên

@@ -6,6 +6,8 @@ mongchiton-runtime/server/storage/backups/*.sql
 .local/
 mongchiton-runtime/server/storage/**/*.json
 mongchiton-runtime/server/storage/**/*.tmp
+mongchiton-runtime/server/storage/**/*.jsonl*
+mongchiton-runtime/server/storage/**/*.bad-*
 .claude/worktrees/
 # Item-definition capture scratch files (docs/ITEM-STATS-CAPTURE.md): the paste bundle and the
 # downloaded capture are operator inputs; only resolved-data/captured/item-defs.json is committed.

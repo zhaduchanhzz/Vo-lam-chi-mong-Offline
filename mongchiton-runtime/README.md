@@ -253,7 +253,9 @@ Tắt game server và sao lưu file state trước khi nạp.
 - Tài khoản bị khoá không vào lại game được bằng phiên game còn hạn; trước đó chỉ portal từ chối.
 - Đổi phái trong admin nay đổi cả kỹ năng phái, dùng chung `convertSkills` với `doi-phai.cjs`.
 - Giftcode nhận thêm `enabled`, `expiresAt`, `limit`.
-- Đã kiểm chứng: 732 test đạt; mở mọi trang trên trình duyệt ở khổ máy tính và điện thoại.
+- MySQL: nhân vật bị xoá không còn xuất hiện lại sau khi khởi động lại (`MysqlStore.deleteRole`). Nhân vật từng quay lại vì lỗi này phải xoá thêm một lần nữa.
+- `npm run db:migrate` không còn hỏng ở `003_account_lock.sql` vì dấu `;` trong chú thích; khi lỗi, script in tên migration và mã lỗi.
+- Đã kiểm chứng: `npm test`; migration và xoá nhân vật thử trên MySQL 8.4 thật; mở mọi trang trên trình duyệt ở khổ máy tính và điện thoại.
 
 **2026-12-11: readable original client**
 - **The client JS is served readable** (decision D5): `client-readable/v/7c1bebf98598/src/` holds all 316 files of the mirror's `src/` (`main.js`, `auto-main.js`, every chunk, `features/`, `res/tse.worker.js`). Each string-table call is replaced by the string the client's own decoder returns, the decoder and table are deleted, `o["x"]` is written as `o.x`, hex numbers as decimal, and prettier formats the file. There are no hand edits and no renames. 189,967 strings are inlined and 608 decoder functions removed. `CLIENT_READABLE=0` serves the obfuscated mirror again.

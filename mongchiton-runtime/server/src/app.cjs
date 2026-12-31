@@ -127,6 +127,7 @@ function createRole({ account, name, party, head, sex }) {
 }
 function removeRole(role) {
   db.roles = db.roles.filter((r) => r !== role);
+  sqlStore?.deleteRole(role.id); // MySQL writes only upsert: the row must be deleted by id
 }
 // Scenes: the 144 of the mirrored build 7c1bebf98598 are authoritative; an optional additive layer
 // (the newer build 29ee050459b0's extra scenes) is loaded only if its directory exists and may only
