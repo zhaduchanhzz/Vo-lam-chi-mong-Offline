@@ -35,6 +35,8 @@ class JsonAccounts {
   constructor(db, save) { this.db = db; this.save = save; }
   table() { return this.db().accounts ||= {}; }
   async get(name) { return this.table()[name]; }
+  // For the admin panel: everything but the password hash.
+  async list() { return Object.values(this.table()).map(({ name, lockedAt, createdAt, lastLoginAt }) => ({ name, lockedAt, createdAt, lastLoginAt })); }
   async create(record) {
     const table = this.table();
     if (table[record.name]) return false;
@@ -61,6 +63,10 @@ class MysqlAccounts {
   async get(name) {
     const [rows] = await this.pool.execute('SELECT name, password_hash, locked_at FROM accounts WHERE name = ?', [name]);
     return rows[0] && { name: rows[0].name, passwordHash: rows[0].password_hash, lockedAt: rows[0].locked_at };
+  }
+  async list() {
+    const [rows] = await this.pool.query('SELECT name, locked_at AS lockedAt, created_at AS createdAt, last_login_at AS lastLoginAt FROM accounts');
+    return rows;
   }
   async create({ name, passwordHash, createdIp }) {
     try {

@@ -188,6 +188,14 @@ async function clientError(req, res) {
   res.writeHead(204);
   res.end();
 }
+function healthReport() {
+  return {
+    ...health(clients.size, draining),
+    storage: { database: sqlStore ? "mysql" : "json", sessions: process.env.REDIS_URL ? "redis" : "memory" },
+    instances: world.instances.size,
+    persistence: { dirtyRevision: checkpoint.revision, savedRevision: checkpoint.saved, error: checkpoint.lastError },
+  };
+}
 const server = http.createServer(async (req, res) => {
   try {
     let u = new URL(req.url, "http://localhost"),
@@ -196,7 +204,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(o));
     }
-    if (p === "/healthz") return json({ ...health(clients.size, draining), storage: { database: sqlStore ? "mysql" : "json", sessions: process.env.REDIS_URL ? "redis" : "memory" }, instances: world.instances.size, persistence: { dirtyRevision: checkpoint.revision, savedRevision: checkpoint.saved, error: checkpoint.lastError } }, draining || checkpoint.lastError ? 503 : 200);
+    if (p === "/healthz") return json(healthReport(), draining || checkpoint.lastError ? 503 : 200);
     if (draining) return json({ ok: false, error: "unavailable" }, 503);
     if (await admin.handle(req, res, p, clientIp(req))) return;
     if (p.endsWith("vlcm.client.json"))
@@ -481,6 +489,10 @@ const admin = require("./admin/http.cjs")({
   kick: ws => ws.close(4000, "Admin update"),
   transfer: transferScene, landing: landingPoint, accounts: () => accounts,
   createRole, removeRole,
+  // Server-wide pages (admin/ops.cjs).
+  sockets: () => [...clients].filter(p => p.ready && p.role && p.readyState === 1),
+  mail: () => gameplay.economy.mail, codes: gameplay.welfare.definitions.codes, power: r => gameplay.power(r),
+  refreshGuild: ws => gameplay.guild.login(ws), health: healthReport, stateFile: store,
 });
 if (config.adminToken && !admin.enabled) console.warn("ADMIN_TOKEN ngắn hơn 16 ký tự: trang quản trị bị tắt");
 if (config.adminLocal && config.adminRemote) console.warn("ADMIN_LOCAL=1 bị bỏ qua khi có ADMIN_REMOTE=1: trang quản trị cần ADMIN_TOKEN");
@@ -588,6 +600,8 @@ wss.on("connection", (ws) => {
           let r = db.roles.find((r) => r.id === rid);
           if (!r) { kick(ws, KICK.noRole, "Invalid session"); return; }
           if (await sessions.get(token) !== r.account) { kick(ws, KICK.expired, "Invalid session"); return; }
+          // An admin lock ends running game sessions too, not only the portal's.
+          if ((await accounts.get(String(r.account).toLowerCase()))?.lockedAt) { kick(ws, KICK.expired, "Account locked"); return; }
           const expires = await sessions.expiresAt(token);
           if (ws.readyState !== 1) return;
           if (expires <= Date.now()) { kick(ws, KICK.expired, "Session expired"); return; }

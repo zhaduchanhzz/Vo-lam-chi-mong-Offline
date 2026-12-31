@@ -128,7 +128,17 @@ Mọi script đều nằm trong `server/scripts/`. `migrate`, `import-state` và
 
 ## Trang admin
 
-`/admin/` là trình sửa nhân vật dành cho người vận hành (`server/src/admin/`, trang `server/public/admin.html`). Với bất kỳ nhân vật nào, nó có thể:
+`/admin/` là bảng điều hành server dành cho người vận hành (API ở `server/src/admin/`, giao diện ở `server/public/admin/`: ES module thuần, không cần build). Có giao diện sáng và tối, dùng được trên điện thoại, và tìm nhanh người chơi bằng Ctrl/⌘ K. Các mục:
+
+- **Tổng quan:** số online và biểu đồ 24 giờ (lấy mẫu mỗi phút, mất khi server khởi động lại), phân bố cấp và môn phái, bảng xếp hạng, tổng tiền, tình trạng server;
+- **Người chơi:** lọc theo tên, tài khoản, ID, phái, trạng thái; sắp theo cấp, lực chiến, đồng, TPoint; mở hồ sơ để sửa từng nhân vật (xem bên dưới);
+- **Tài khoản:** tạo, đặt mật khẩu, khoá hoặc mở khoá, thêm nhân vật;
+- **Bang hội:** thành viên, chức vụ, bang cống, quỹ, thông báo, giải tán;
+- **Vận hành:** thông báo tới mọi người đang online; thư kèm tiền và vật phẩm cho nhân vật được chọn, người đang online hoặc toàn bộ; giftcode (tạo, sửa, bật/tắt, hạn dùng, số tài khoản tối đa). Giftcode sửa ở đây lưu cạnh state file trong `<state>.admin.json`, không ghi đè `giftcodes.json`;
+- **Thư viện game:** tra cứu vật phẩm, kỹ năng, nhiệm vụ, thú cưỡi, bản đồ, thành tựu, buff;
+- **Hệ thống:** số liệu máy chủ, lưu dữ liệu ngay, và nhật ký mọi thao tác quản trị (`<state>.admin-audit.jsonl`, không bao giờ chứa mật khẩu).
+
+Với bất kỳ nhân vật nào, hồ sơ có thể:
 
 - đặt tên, cấp (điểm tiềm năng được tính lại: 10 điểm ở cấp 1, mỗi cấp thêm 5), kinh nghiệm, điểm tiềm năng chưa dùng, Đồng, TPoint, TPoint bị khoá, Chân khí và số trang túi; hoàn lại toàn bộ điểm đã cộng;
 - thêm vật phẩm vào túi hoặc mặc trang bị trực tiếp (món đang mặc chuyển vào túi), xoá vật phẩm hoặc một phần của chồng; mặc liền cả bộ Chí Tôn 14 ô cho nhân vật, hoặc tháo toàn bộ trang bị đang mặc vào túi. Bảng chọn liệt kê toàn bộ danh mục vật phẩm của server, lọc theo trang bị nhân vật, trang bị thú cưỡi, nguyên liệu nâng cấp hoặc tất cả phần còn lại;
@@ -147,7 +157,7 @@ Mọi script đều nằm trong `server/scripts/`. `migrate`, `import-state` và
 
 **Tài khoản bị khoá.** Khoá sẽ ghi `locked_at` (MySQL, migration `003_account_lock.sql`) hoặc `lockedAt` (state JSON), rồi `portal.cjs` từ chối đăng nhập bằng mật khẩu, đăng nhập bằng token ghi nhớ và mọi request trên một session đang mở — đồng thời xoá session đó. Nhân vật đang online vào lúc khoá bị ngắt kết nối để không vào lại được. Tài khoản không có bản ghi mật khẩu thì vốn đã không đăng nhập được, nên khoá nó sẽ bị từ chối.
 
-Binh khí và Chiến hồn không có thao tác admin nào, vì server không chạy cả hai hệ thống này, nên sửa gì cũng sẽ không thấy trong game. Trang admin nói rõ như vậy thay vì đưa ra một cái nút vô tác dụng. Thứ mỗi hệ còn thiếu lại khác nhau: Binh khí (Ám khí, Cung và mũi tên, Ống Tiêu) đã có dữ liệu gốc thu thập được trong `resolved-data/client-data/weapon.json` — 28 bậc Ám khí, 8 bậc Cung, 18 loại mũi tên, 28 bậc Ống Tiêu kèm kỹ năng và nguyên liệu — và chỉ còn thiếu một module server (state trên role cùng các handler gói tin). Chiến hồn có module client (`m-chien-hon-*.js`) và phần đồ hoạ riêng, nhưng chưa có bảng dữ liệu nào trong `resolved-data/`, nên phải quan sát dữ liệu của nó từ server gốc trước đã.
+Hồ sơ còn có: rèn trang bị (cường hóa, thiên sinh, thăng cấp, đá quý, thuộc tính), đổi phái (kỹ năng phái được đổi tương ứng, trang bị thì không), Công pháp, Binh khí và Đan Điền, Hộ Thân Phù, Bế Quan, thành tựu, phúc lợi, Yến tiệc và chặn thoại. Hồn Hoàn, Lục Long, Thiên Phú, Bàn Quay và Vạn Bảo Các cũng sửa được, nhưng trang ghi rõ rằng client đang phục vụ chưa có giao diện cho chúng. Chiến hồn không có thao tác nào vì server không chạy hệ thống này.
 
 Các thay đổi chạy ngay trong game server, trên chính nhân vật đang sống, được lưu lại tức thì và ghi vào log dưới dạng `[admin] <ip> <action> role=<id> ...`. Nếu người chơi đang **online, mọi thay đổi vào thẳng game, không phải đăng nhập lại**: `refresh()` trong `app.cjs` gửi lại toàn bộ gói trạng thái mà client đang giữ — chỉ số, túi đồ, trang bị, kỹ năng (211/1212), kiểu đầu (1211), kinh mạch, thú cưỡi, nhiệm vụ, bang hội, Ấn Lăng Ba, ngoại hình (116) và trạng thái của mười hệ đọc từ client — bằng đúng các hàm đẩy trạng thái mà từng hệ vẫn dùng khi chính người chơi thay đổi thứ đó. Ngoại lệ duy nhất là **đổi tên**: client lưu sẵn tên nhân vật của mình và của người khác trong bộ nhớ, nên thao tác đó vẫn đưa người chơi ra (mã đóng 4000) để vào lại.
 
@@ -237,6 +247,13 @@ Tắt game server và sao lưu file state trước khi nạp.
 - **Repo GitHub này công khai.** `server/config/resources.json` (khoá tài nguyên của client) được commit vì server cần nó. `server/storage/` không còn được track từ 2026-12-04, nhưng các bản lưu cũ vẫn còn trong lịch sử git.
 
 ## Changelog
+
+**2026-12-31: trang quản trị mới**
+- Viết lại `/admin/` thành bảng điều hành server (`server/public/admin/`, thay `admin.html`), thêm API `overview`, `accounts`, `guilds`, `giftcodes`, `audit`, `health`, `items/:id` và các thao tác tài khoản, thông báo, gửi thư, giftcode, lưu ngay.
+- Tài khoản bị khoá không vào lại game được bằng phiên game còn hạn; trước đó chỉ portal từ chối.
+- Đổi phái trong admin nay đổi cả kỹ năng phái, dùng chung `convertSkills` với `doi-phai.cjs`.
+- Giftcode nhận thêm `enabled`, `expiresAt`, `limit`.
+- Đã kiểm chứng: 732 test đạt; mở mọi trang trên trình duyệt ở khổ máy tính và điện thoại.
 
 **2026-12-11: readable original client**
 - **The client JS is served readable** (decision D5): `client-readable/v/7c1bebf98598/src/` holds all 316 files of the mirror's `src/` (`main.js`, `auto-main.js`, every chunk, `features/`, `res/tse.worker.js`). Each string-table call is replaced by the string the client's own decoder returns, the decoder and table are deleted, `o["x"]` is written as `o.x`, hex numbers as decimal, and prettier formats the file. There are no hand edits and no renames. 189,967 strings are inlined and 608 decoder functions removed. `CLIENT_READABLE=0` serves the obfuscated mirror again.

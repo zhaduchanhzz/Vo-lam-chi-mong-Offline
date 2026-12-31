@@ -162,8 +162,10 @@ module.exports = function welfare({ send, save, grant, onChange = () => {}, item
     const r = ws.role, w = init(r), code = String(raw || '').trim().toUpperCase();
     if (!code) { notice(ws, 'Hãy nhập mã thẻ quà tặng.'); return; }
     const def = codeMap.get(code);
-    if (!def) { notice(ws, 'Mã quà tặng không tồn tại hoặc đã hết hạn.'); return; }
+    // enabled / expiresAt / limit are set from the admin panel (admin/ops.cjs); a plain code has none.
+    if (!def || def.enabled === false || (def.expiresAt && now() >= def.expiresAt)) { notice(ws, 'Mã quà tặng không tồn tại hoặc đã hết hạn.'); return; }
     if (redeemed(r, code)) { notice(ws, 'Mã quà tặng này tài khoản của bạn đã nhận rồi.'); return; }
+    if (def.limit && new Set(roles().filter(x => x.welfare?.codes?.[code]).map(x => x.account)).size >= def.limit) { notice(ws, 'Mã quà tặng này đã hết lượt nhận.'); return; }
     const copper = def.copper || 0, gold = def.gold || 0, items = def.items || [];
     if (copper && !Number.isSafeInteger((r.copper || 0) + copper)) { notice(ws, 'Vượt giới hạn tiền đồng.'); return; }
     // Stage items so a full bag refuses atomically.

@@ -26,6 +26,7 @@ const voiceState = require('../gameplay/voice.cjs');
 // Ám khí / cung (quest 508 / 509 in-game) and the Đan Điền quest gate (quest 510).
 const weaponState = require('../gameplay/weapon.cjs');
 const dantianState = require('../gameplay/dantian.cjs');
+const { convertSkills } = require('../gameplay/doi-phai.cjs');
 const partyChangeRules = require('../../data/party-change.json');
 const kungfuTable = require('../../../resolved-data/client-data/kungfu.json');
 const itemBuffRules = require('../gameplay/item-buffs.cjs');
@@ -830,6 +831,8 @@ function sect(r, b) {
   const party = int(b.party, 1, 6, 'Môn phái');
   const rule = partyChangeRules.parties.find((p) => p.party === party);
   if (!rule) throw new AdminError('Không có môn phái này.');
+  if (r.party === party) throw new AdminError(`Nhân vật đã ở phái ${rule.name}.`);
+  convertSkills(r, r.party | 0, party);
   r.party = party;
   return `Đã đổi môn phái → ${rule.name} (${party}).`;
 }

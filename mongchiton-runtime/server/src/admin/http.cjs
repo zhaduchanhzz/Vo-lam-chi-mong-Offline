@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { Limiter } = require('../auth/limiter.cjs');
-const { hashPassword, validPassword, PASSWORD_MIN, PASSWORD_MAX } = require('../auth/accounts.cjs');
+const { PASSWORD_MIN, PASSWORD_MAX } = require('../auth/accounts.cjs');
 const { requiredExp, MAX_LEVEL } = require('../gameplay/progression.cjs');
 const { itemDefinitions } = require('../gameplay/inventory.cjs');
 const skills = require('../../data/skills.json');
@@ -24,7 +24,15 @@ const itemBuffRules = require('../gameplay/item-buffs.cjs');
 const { ACTIONS, AdminError, int, TRAINING_STANCES, upgradeItems, kungfuSummary, weaponSummary, POINT_NAMES, HEAD_MIN, HEAD_MAX, GUILD_RANKS, taskDefinitions, gearSets } = require('./actions.cjs');
 const { grantable, SKILL_GROUPS } = require('./vip.cjs');
 
-const PAGE = path.join(__dirname, '../../public/admin.html');
+const createStore = require('./store.cjs');
+const createOps = require('./ops.cjs');
+const roleExtras = require('./role-extras.cjs');
+
+// The panel's own files, by exact name: nothing else under public/ is reachable through /admin/.
+const PUBLIC = path.join(__dirname, '../../public/admin');
+const ASSETS = new Map(['index.html', 'admin.css', ...fs.readdirSync(path.join(PUBLIC, 'js')).filter(f => f.endsWith('.js')).map(f => 'js/' + f)]
+  .map(name => [name, path.join(PUBLIC, name)]));
+const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' };
 const MIN_TOKEN = 16;
 const LOOPBACK = /^(::ffff:)?127\.\d+\.\d+\.\d+$|^::1$/;
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i;
@@ -40,17 +48,22 @@ const itemLook = d => ({ iconUrl: itemAssets.iconUrl(d), color: d?.quality ? ite
 module.exports = function createAdmin({
   token, allowRemote = false, local = false, roles, save, flush, init, grant, online, refresh, kick, notice,
   transfer, landing, scenes, accounts, createRole, removeRole, log = console.log,
+  sockets = () => [], mail, codes = new Map(), power = () => 0, refreshGuild = () => {}, health = () => ({}), stateFile,
 }) {
   const open = local === true && !allowRemote;
   const hasToken = typeof token === 'string' && token.length >= MIN_TOKEN;
   const enabled = open || hasToken;
   const expected = hasToken ? digest(token) : null;
+  // A disabled panel keeps no timers, but saved giftcodes still apply to the game.
+  const store = createStore(stateFile);
+  const ops = createOps({ roles, accounts, online, sockets, notice, kick, mail, codes, store, health, power, scenes });
+  if (!enabled) ops.close();
   const failures = new Limiter({ limit: 10, windowMs: 15 * 60 * 1000 });
 
   const catalog = {
     maxLevel: MAX_LEVEL,
-    items: itemDefinitions.map(d => ({ id: d.id, name: d.name, kind: d.kind ?? 1, position: d.position || 0, stack: d.stack || 99, limitGrade: d.limitGrade ?? 1, icon: d.iconBig ?? d.icon, ...itemLook(d) })),
-    skills: skills.map(s => ({ id: s.id, name: s.name, party: s.party, tab: s.tab })),
+    items: itemDefinitions.map(d => ({ id: d.id, name: d.name, kind: d.kind ?? 1, position: d.position || 0, stack: d.stack || 99, limitGrade: d.limitGrade ?? 1, party: d.party || 0, icon: d.iconBig ?? d.icon, ...itemLook(d) })),
+    skills: skills.map(s => ({ id: s.id, name: s.name, party: s.party, tab: s.tab, needLevel: s.needLevel || 0, desc: s.desc || '' })),
     skillGroups: SKILL_GROUPS.map(g => ({ key: g.key, name: g.name, tabs: g.tabs })),
     upgradeItems: upgradeItems.map(d => d.id),
     gearSets: [...gearSets.values()].map(s => ({ key: s.key, name: s.name, slots: s.rows.length })),
@@ -58,7 +71,7 @@ module.exports = function createAdmin({
     pointNames: POINT_NAMES,
     head: { min: HEAD_MIN, max: HEAD_MAX },
     guildRanks: GUILD_RANKS,
-    tasks: taskDefinitions.map(d => ({ id: d.id, name: d.name, level: d.level, objectives: d.objectives.length })),
+    tasks: taskDefinitions.map(d => ({ id: d.id, name: d.name, level: d.level, objectives: d.objectives.length, type: d.type || 0, local: d.source === 'local', npc: d.acceptNpc?.name || '', scene: d.acceptNpc?.sceneName || '', premise: d.premise || 0 })),
     buffs: Object.entries(itemBuffRules.rules).map(([id, rule]) => ({
       id: Number(id), name: itemById.get(Number(id))?.name || `#${id}`, duration: rule.duration,
     })),
@@ -67,15 +80,17 @@ module.exports = function createAdmin({
     mountGrade: growth.rules.maxGrade,
     trainingStances: TRAINING_STANCES,
     longChauMax: meridianCfg.longChauMax,
-    scenes: [...scenes.values()].map(s => ({ id: s.id, name: s.name })).sort((a, b) => a.id - b.id),
+    password: { min: PASSWORD_MIN, max: PASSWORD_MAX },
+    ...roleExtras.catalog,
+    scenes: [...scenes.values()].map(s => ({ id: s.id, name: s.name, w: s.w, h: s.h, npcs: s.npcs?.length || 0, portals: s.trans?.length || 0 })).sort((a, b) => a.id - b.id),
   };
 
-  function summary(r) {
-    return { id: r.id, name: r.name, account: r.account, party: r.party, level: r.level || 1, scene: r.scene, online: !!online(r), vipTitle: r.vipTitle === true };
+  function summary(r, guilds) {
+    return { ...(guilds && { guild: guilds.get(r.id) || '', copper: r.copper || 0, gold: r.wallet?.gold || 0, power: ops.powerOf(r), sceneName: scenes.get(r.scene)?.name || '', standIn: ops.isStandIn(r) }), id: r.id, name: r.name, account: r.account, party: r.party, level: r.level || 1, scene: r.scene, online: !!online(r), vipTitle: r.vipTitle === true };
   }
   function itemRow(it) {
     const d = itemById.get(it.id);
-    return { slot: it.slot, id: it.id, count: it.count || 1, name: d?.name || `#${it.id}`, kind: d?.kind ?? 1, position: d?.position || 0, icon: d ? d.iconBig ?? d.icon : 0, ...itemLook(d) };
+    return { slot: it.slot, id: it.id, count: it.count || 1, name: d?.name || `#${it.id}`, kind: d?.kind ?? 1, position: d?.position || 0, icon: d ? d.iconBig ?? d.icon : 0, ...itemLook(d), ...roleExtras.forge(it) };
   }
   // The guild this character belongs to, read the same way guild.cjs reads it.
   function guildOf(r) {
@@ -128,6 +143,7 @@ module.exports = function createAdmin({
         .map(([id, e]) => ({ id: Number(id), name: itemById.get(Number(id))?.name || `#${id}`, until: e.until || 0 })),
       seals: { foot: r.langbaSeals?.footUntil || 0, mount: r.langbaSeals?.mountUntil || 0, learned: !!r.known?.[58007] },
       mall: { day: r.mallPurchases?.day || '', rows: Object.keys(r.mallPurchases?.rows || {}).length },
+      ...roleExtras.detail(r), power: ops.powerOf(r),
       titleShowAll: r.titles?.showAll !== false,
       // `owned` is what the game shows (ranking, earned or granted); `granted` is the hand-out itself.
       titles: titleDefinitions.map(d => ({
@@ -171,20 +187,9 @@ module.exports = function createAdmin({
       if (!ws) throw new AdminError('Nhân vật không online.');
       ctx.relogin = true; message = 'Đã đưa nhân vật ra khỏi game.';
     } else if (action === 'password') {
-      if (!validPassword(b.password)) throw new AdminError(`Mật khẩu cần ${PASSWORD_MIN}–${PASSWORD_MAX} ký tự.`);
-      await accounts().setPassword(r.account, await hashPassword(b.password));
-      message = `Đã đặt mật khẩu mới cho tài khoản ${r.account}.`;
+      message = await ops.setPassword(r.account, b);
     } else if (action === 'account-lock') {
-      const store = accounts();
-      if (typeof store.setLocked !== 'function') throw new AdminError('Kho tài khoản không hỗ trợ khóa.');
-      const lock = b.locked !== false;
-      if (lock && !await store.get(r.account)) throw new AdminError(`Tài khoản ${r.account} chưa có mật khẩu nên chưa đăng nhập được; không cần khóa.`);
-      await store.setLocked(r.account, lock);
-      // Locking takes a player offline: the session is dead, so the client cannot come back.
-      if (lock) ctx.relogin = true;
-      message = lock
-        ? `Đã khóa tài khoản ${r.account}: không đăng nhập được cho tới khi mở khóa.`
-        : `Đã mở khóa tài khoản ${r.account}.`;
+      message = await ops.setLocked(r.account, b);
     } else {
       const spec = ACTIONS[action];
       if (!spec) throw new AdminError('Thao tác không hợp lệ.');
@@ -195,7 +200,10 @@ module.exports = function createAdmin({
     await flush();
     const safe = { ...b }; if ('password' in safe) safe.password = '***';
     log(`[admin] ${ip} ${action} role=${r.id} (${r.name}) ${JSON.stringify(safe)}`);
-    if (ws && action !== 'password') {
+    store.record({ ip, action, roleId: r.id, target: r.name, message });
+    // A guild edit shows on every member's panel and above their heads, not only on this character.
+    if (action === 'guild') for (const peer of sockets()) if (peer !== ws) refreshGuild(peer);
+    if (ws && !['password', 'account-lock'].includes(action)) {
       if (ctx.relogin) { notice(ws, RELOGIN_NOTICE); kick(ws); message += ' Người chơi đang online đã được đưa ra để vào lại game.'; }
       else if (action !== 'teleport') { refresh(ws); notice(ws, 'Nhân vật vừa được quản trị viên cập nhật.'); }
     }
@@ -223,7 +231,9 @@ module.exports = function createAdmin({
     save();
     await flush();
     log(`[admin] ${ip} role-create role=${role.id} (${role.name}) account=${account}`);
-    return { message: `Đã tạo nhân vật ${role.name} (ID ${role.id}) cho tài khoản ${account}.`, role: detail(role) };
+    const message = `Đã tạo nhân vật ${role.name} (ID ${role.id}) cho tài khoản ${account}.`;
+    store.record({ ip, action: 'role-create', roleId: role.id, target: role.name, message });
+    return { message, role: detail(role) };
   }
 
   // Deletes a character for good. The name must be retyped, so a stray click cannot do it.
@@ -244,8 +254,56 @@ module.exports = function createAdmin({
     save();
     await flush();
     log(`[admin] ${ip} delete role=${id} (${name}) account=${account}`);
-    return `Đã xóa vĩnh viễn nhân vật ${name} (ID ${id}) của tài khoản ${account}` +
+    const message = `Đã xóa vĩnh viễn nhân vật ${name} (ID ${id}) của tài khoản ${account}` +
       (own ? (founder ? `; bang ${own.name} do nhân vật này lập nên đã giải tán` : `; đã rút khỏi bang ${own.name}`) : '') + '.';
+    store.record({ ip, action: 'delete', target: name, message });
+    return message;
+  }
+
+  // Filters, sorts and pages the character list. Without parameters: the first 200, as saved.
+  const SORTS = { id: r => r.id, name: r => r.name, level: r => r.level || 1, copper: r => r.copper || 0, gold: r => r.wallet?.gold || 0, power: r => ops.powerOf(r) };
+  function listRoles(params) {
+    const q = String(params.get('q') || '').trim().toLowerCase(), party = Number(params.get('party')) || 0, state = params.get('state');
+    const list = roles().filter(r => (!q || String(r.id) === q || r.name.toLowerCase().includes(q) || String(r.account).toLowerCase().includes(q))
+      && (!party || r.party === party) && (!state || (state === 'online') === !!online(r)));
+    const key = SORTS[params.get('sort')];
+    if (key) {
+      const sign = params.get('dir') === 'desc' ? -1 : 1;
+      const keyed = list.map(r => [key(r), r]).sort(([a, x], [b, y]) => (typeof a === 'string' ? a.localeCompare(b, 'vi') : a - b) * sign || x.id - y.id);
+      list.splice(0, list.length, ...keyed.map(([, r]) => r));
+    }
+    const size = Math.min(200, Math.max(1, Math.floor(Number(params.get('size'))) || 200));
+    const pages = Math.max(1, Math.ceil(list.length / size)), page = Math.min(pages, Math.max(1, Math.floor(Number(params.get('page'))) || 1));
+    const guilds = ops.guildNames();
+    return { total: list.length, page, pages, roles: list.slice((page - 1) * size, page * size).map(r => summary(r, guilds)) };
+  }
+
+  // Server-wide reads and writes. A write is persisted, logged and audited exactly like a role edit.
+  const READS = {
+    overview: () => ops.overview(),
+    accounts: async () => ({ accounts: await ops.accountRows() }),
+    guilds: () => ({ guilds: ops.guilds() }),
+    giftcodes: () => ({ giftcodes: ops.giftcodes() }),
+    audit: () => ({ audit: store.audit().slice().reverse() }),
+    health: () => ({ health: health() }),
+  };
+  const WRITES = {
+    'account-create': b => ops.createAccount(b),
+    'account-password': b => ops.setPassword(b.account, b),
+    'account-lock': b => ops.setLocked(b.account, b),
+    broadcast: b => ops.broadcast(b),
+    mail: b => ops.sendMail(b),
+    'giftcode-save': b => ops.saveGiftcode(b),
+    'giftcode-delete': b => ops.deleteGiftcode(b),
+    save: () => { save(); return 'Đã lưu toàn bộ dữ liệu game.'; },
+  };
+  async function write(action, b, ip) {
+    const message = await WRITES[action](b);
+    save();
+    await flush();
+    log(`[admin] ${ip} ${action} ${message}`);
+    store.record({ ip, action, target: String(b.account || b.code || ''), message });
+    return message;
   }
 
   async function api(req, res, route, ip) {
@@ -264,9 +322,14 @@ module.exports = function createAdmin({
       if (req.method === 'GET' && route === 'me') return json({ ok: true, open });
       if (req.method === 'GET' && route === 'catalog') return json({ ok: true, ...catalog });
       if (req.method === 'GET' && route === 'roles') {
-        const q = String(new URL(req.url, 'http://x').searchParams.get('q') || '').trim().toLowerCase();
-        const list = roles().filter(r => !q || String(r.id) === q || r.name.toLowerCase().includes(q) || String(r.account).toLowerCase().includes(q));
-        return json({ ok: true, total: list.length, roles: list.slice(0, 200).map(summary) });
+        return json({ ok: true, ...listRoles(new URL(req.url, 'http://x').searchParams) });
+      }
+      if (req.method === 'GET' && Object.hasOwn(READS, route)) return json({ ok: true, ...await READS[route]() });
+      if (req.method === 'POST' && Object.hasOwn(WRITES, route)) return json({ ok: true, message: await write(route, await body(req), ip) });
+      const itemRoute = req.method === 'GET' && /^items\/(\d+)$/.exec(route);
+      if (itemRoute) {
+        const d = itemById.get(Number(itemRoute[1]));
+        return d ? json({ ok: true, item: { ...d, ...itemLook(d), iconBigUrl: itemAssets.iconBigUrl(d) } }) : json({ ok: false, error: 'Không có vật phẩm này.' }, 404);
       }
       if (req.method === 'POST' && route === 'role-create') {
         const { message, role } = await create(await body(req), ip);
@@ -301,15 +364,16 @@ module.exports = function createAdmin({
     if (p !== '/admin' && !p.startsWith('/admin/') && !p.startsWith('/admin-api/')) return false;
     if (!enabled) { res.writeHead(404); res.end('Not found'); return true; }
     if (p === '/admin') { res.writeHead(301, { Location: '/admin/' }); res.end(); return true; }
-    if (p === '/admin/') {
+    const asset = ASSETS.get(p === '/admin/' ? 'index.html' : p.slice(7));
+    if (asset) {
       res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Type': MIME[path.extname(asset)] + '; charset=utf-8',
         'Cache-Control': 'no-cache',
-        'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'",
+        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'",
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
       });
-      res.end(fs.readFileSync(PAGE));
+      res.end(fs.readFileSync(asset));
       return true;
     }
     if (p.startsWith('/admin-api/')) { await api(req, res, p.slice(11), ip); return true; }

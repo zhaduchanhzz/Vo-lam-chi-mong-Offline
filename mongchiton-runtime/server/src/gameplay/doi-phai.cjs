@@ -44,6 +44,21 @@ const bag = (r) => (r.inventory?.slots || []).filter((it) => (it.slot || 0) >= 1
 const count = (r, id) =>
   id ? bag(r).reduce((n, it) => (it.id === id ? n + (it.count || 0) : n), 0) : 0;
 
+// LOCAL skill conversion: move each learned party-skill to the target party's skill in the same
+// (needLevel, mode) slot, keeping its level and hotbar slot. Skills the target party lacks in the
+// catalog (e.g. party 5/6, which this server has no skill set for) are dropped. party-0 skills stay.
+function convertSkills(r, from, to) {
+  const src = PARTY_SKILLS.get(from) || [];
+  const dst = PARTY_SKILLS.get(to) || [];
+  if (!r.known) return;
+  for (let i = 0; i < src.length; i++) {
+    const owned = r.known[src[i].id];
+    if (!owned) continue;
+    delete r.known[src[i].id];
+    if (dst[i]) r.known[dst[i].id] = { level: owned.level, slot: owned.slot };
+  }
+}
+
 module.exports = function createDoiPhai({ send, save = () => {}, onChange = () => {} }) {
   const notice = (ws, text) => send(ws, 112, (w) => w.u8(1).str(text));
 
@@ -55,21 +70,6 @@ module.exports = function createDoiPhai({ send, save = () => {}, onChange = () =
       w.u8(current).u8(Math.min(255, list.length));
       for (const p of list) w.u8(p.party).u8(p.open ? 1 : 0);
     });
-  }
-
-  // LOCAL skill conversion: move each learned party-skill to the target party's skill in the same
-  // (needLevel, mode) slot, keeping its level and hotbar slot. Skills the target party lacks in the
-  // catalog (e.g. party 5/6, which this server has no skill set for) are dropped. party-0 skills stay.
-  function convertSkills(r, from, to) {
-    const src = PARTY_SKILLS.get(from) || [];
-    const dst = PARTY_SKILLS.get(to) || [];
-    if (!r.known) return;
-    for (let i = 0; i < src.length; i++) {
-      const owned = r.known[src[i].id];
-      if (!owned) continue;
-      delete r.known[src[i].id];
-      if (dst[i]) r.known[dst[i].id] = { level: owned.level, slot: owned.slot };
-    }
   }
 
   function change(ws, party) {
@@ -151,3 +151,4 @@ module.exports.packets = {
   sizes: { [C_CHANGE]: 1, [C_EQUIP_INFO]: 7, [C_EQUIP_CHANGE]: 7 },
 };
 module.exports.parties = rules.parties;
+module.exports.convertSkills = convertSkills;
